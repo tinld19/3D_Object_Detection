@@ -5,7 +5,7 @@ import torch.nn as nn
 from mono3d_decoder import DepthAwareDecoder
 from mono3d_depth import DepthPredictor, sample_depth_at
 from mono3d_encoder import TrainableEncoder
-from mono3d_heads import Mono3DHeads, decode_boxes, depth_ensemble
+from mono3d_heads import Mono3DHeads, decode_boxes, depth_ensemble, nms_2d
 
 
 class MonoDetr3D(nn.Module):
@@ -56,6 +56,7 @@ class MonoDetr3D(nn.Module):
         out = []
         for per in decoded:
             keep = [d for d in per if d["score"] >= score_thr]
+            keep = nms_2d(keep, iou_threshold=0.6)
             keep.sort(key=lambda d: d["score"], reverse=True)
-            out.append(keep[:self.num_queries])
+            out.append([{"score": d["score"], "class": d["class"], "box": d["box"]} for d in keep[:self.num_queries]])
         return out

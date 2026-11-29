@@ -3,7 +3,7 @@ import unittest
 
 import torch
 
-from mono3d_heads import Mono3DHeads, decode_boxes, depth_ensemble
+from mono3d_heads import Mono3DHeads, decode_boxes, depth_ensemble, nms_2d
 from mono3d_targets import multibin_decode, ry_from_alpha
 
 P2 = [700.0, 0, 620.0, 0, 0, 700.0, 180.0, 0, 0, 0, 1.0, 0]
@@ -100,6 +100,39 @@ class DecodeTest(unittest.TestCase):
                 self.assertAlmostEqual(a, b, places=3)
             self.assertEqual(d["class"], 1)
             self.assertAlmostEqual(d["score"], 1 / (1 + math.exp(-2.0)), places=5)
+            cx, cy, bw, bh = 0.5, 0.5, 0.1, out["boxes2d"][0, 0, 3].item()
+            expect_box2d = (
+                (cx - bw / 2) * IMG_W, (cy - bh / 2) * IMG_H,
+                (cx + bw / 2) * IMG_W, (cy + bh / 2) * IMG_H,
+            )
+            self.assertEqual(len(d["box2d"]), 4)
+            for a, b in zip(d["box2d"], expect_box2d):
+                self.assertAlmostEqual(a, b, places=3)
+
+
+class Nms2dTest(unittest.TestCase):
+    def test_suppresses_overlapping_same_class_keeps_higher_score(self):
+        dets = [
+            {"class": 0, "score": 0.9, "box2d": (10, 10, 50, 50)},
+            {"class": 0, "score": 0.8, "box2d": (12, 12, 52, 52)},  # near-duplicate
+        ]
+        kept = nms_2d(dets, iou_threshold=0.6)
+        self.assertEqual(1, len(kept))
+        self.assertEqual(0.9, kept[0]["score"])
+
+    def test_keeps_both_when_different_classes_even_if_overlapping(self):
+        dets = [
+            {"class": 0, "score": 0.9, "box2d": (10, 10, 50, 50)},
+            {"class": 1, "score": 0.8, "box2d": (12, 12, 52, 52)},
+        ]
+        self.assertEqual(2, len(nms_2d(dets, iou_threshold=0.6)))
+
+    def test_keeps_both_same_class_non_overlapping(self):
+        dets = [
+            {"class": 0, "score": 0.9, "box2d": (0, 0, 10, 10)},
+            {"class": 0, "score": 0.8, "box2d": (100, 100, 110, 110)},
+        ]
+        self.assertEqual(2, len(nms_2d(dets, iou_threshold=0.6)))
 
 
 if __name__ == "__main__":

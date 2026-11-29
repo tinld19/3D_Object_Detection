@@ -1,4 +1,5 @@
 import unittest
+from unittest import mock
 
 import torch
 
@@ -75,6 +76,24 @@ class ModelTest(unittest.TestCase):
             self.assertTrue(any(p.grad is not None and p.grad.abs().sum() > 0
                                 for p in mod.parameters()), name)
         self.assertFalse(any("rfdetr" in n.lower() for n, _ in m.named_modules()))
+
+
+class PredictNmsTest(unittest.TestCase):
+    def test_nms_removes_duplicates_and_strips_box2d(self):
+        f0, props = inputs()
+        m = make("fusion").eval()
+        raw = [[
+            {"score": 0.9, "class": 0, "box": (1.5, 1.6, 3.9, 1.0, 1.5, 20.0, 0.1), "box2d": (10, 10, 50, 50)},
+            {"score": 0.8, "class": 0, "box": (1.5, 1.6, 3.9, 1.1, 1.5, 20.0, 0.1), "box2d": (12, 12, 52, 52)},
+            {"score": 0.7, "class": 1, "box": (1.7, 0.6, 0.8, 5.0, 1.5, 15.0, 0.0), "box2d": (200, 200, 250, 250)},
+        ]]
+        with mock.patch("mono3d_model.decode_boxes", return_value=raw):
+            out = m.predict(f0, props, P2, SIZE, score_thr=0.0)
+        self.assertEqual(len(out), 1)
+        self.assertLess(len(out[0]), len(raw[0]))
+        self.assertEqual(2, len(out[0]))
+        for d in out[0]:
+            self.assertEqual({"score", "class", "box"}, set(d.keys()))
 
 
 if __name__ == "__main__":

@@ -108,7 +108,40 @@ def decode_boxes(outputs, ref_points, boxes2d_px_hw, depth_map, p2, mode):
             alpha = multibin_decode(int(bin_idx[b, n]), float(bin_res[b, n]), outputs["orient_bin"].shape[-1])
             ry = ry_from_alpha(alpha, x, zz)
             h, w, l = (float(t) for t in dims[b, n])
+            cx, cy, bw, bh = (float(t) for t in outputs["boxes2d"][b, n])
+            box2d = (
+                (cx - bw / 2) * img_w, (cy - bh / 2) * img_h,
+                (cx + bw / 2) * img_w, (cy + bh / 2) * img_h,
+            )
             per.append({"score": float(score[b, n]), "class": int(cls[b, n]),
-                        "box": (h, w, l, x, y, zz, ry)})
+                        "box": (h, w, l, x, y, zz, ry), "box2d": box2d})
         results.append(per)
     return results
+
+
+def _iou_xyxy(a, b):
+    ax1, ay1, ax2, ay2 = a
+    bx1, by1, bx2, by2 = b
+    iw = max(0.0, min(ax2, bx2) - max(ax1, bx1))
+    ih = max(0.0, min(ay2, by2) - max(ay1, by1))
+    inter = iw * ih
+    area_a = max(0.0, ax2 - ax1) * max(0.0, ay2 - ay1)
+    area_b = max(0.0, bx2 - bx1) * max(0.0, by2 - by1)
+    union = area_a + area_b - inter
+    return inter / union if union > 0 else 0.0
+
+
+def nms_2d(detections, iou_threshold):
+    """Per-class greedy 2D-IoU NMS. Each detection dict needs 'class', 'score', 'box2d'=(x1,y1,x2,y2)."""
+    by_class = {}
+    for d in detections:
+        by_class.setdefault(d["class"], []).append(d)
+    kept = []
+    for items in by_class.values():
+        items = sorted(items, key=lambda d: d["score"], reverse=True)
+        chosen = []
+        for item in items:
+            if all(_iou_xyxy(item["box2d"], c["box2d"]) <= iou_threshold for c in chosen):
+                chosen.append(item)
+        kept.extend(chosen)
+    return kept
