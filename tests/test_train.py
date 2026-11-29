@@ -32,5 +32,15 @@ class TrainEntrypointTest(unittest.TestCase):
         self.assertEqual(384, calls[0]["resolution"])
 
 
+class BuildTrainKwargsTest(unittest.TestCase):
+    def test_default_grad_accum_is_one(self):
+        args = train.parse_args(["--dataset-dir", "d"])
+        self.assertEqual(1, train.build_train_kwargs(args)["grad_accum_steps"])
+
+    def test_grad_accum_is_forwarded(self):
+        args = train.parse_args(["--dataset-dir", "d", "--grad-accum", "4"])
+        self.assertEqual(4, train.build_train_kwargs(args)["grad_accum_steps"])
+
+
 if __name__ == "__main__":
     unittest.main()
