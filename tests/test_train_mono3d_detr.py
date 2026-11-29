@@ -1,3 +1,5 @@
+import contextlib
+import io
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -38,6 +40,12 @@ class ArgsTest(unittest.TestCase):
         self.assertEqual(a.grad_accum, 1)
         self.assertEqual(a.feature_mode, "fusion")
         self.assertEqual(a.output, Path("runs/mono3d-detr/fusion.pt"))
+        self.assertIsNone(a.limit)
+        self.assertEqual(a.log_every, 1)
+
+    def test_limit_parses(self):
+        a = T.parse_args(["--rfdetr-checkpoint", "c.pth", "--limit", "5"])
+        self.assertEqual(a.limit, 5)
 
     def test_output_per_mode(self):
         a = T.parse_args(["--rfdetr-checkpoint", "c.pth", "--feature-mode", "rgb"])
@@ -77,6 +85,28 @@ class TrainTest(unittest.TestCase):
                                  stub_feature_fn, stub_proposal_fn, "cpu")
         self.assertTrue(torch.isfinite(torch.tensor(loss)))
         self.assertTrue(any(not torch.equal(a, p) for a, p in zip(before, model.parameters())))
+
+    def test_log_every_prints_train_and_valid_progress(self):
+        with TemporaryDirectory() as d:
+            root = make_root(Path(d))
+            ds = Mono3DDetrDataset(root / "image", root / "label", root / "calib", FS, image_size=48)
+            loader = DataLoader(ds, batch_size=len(ds), collate_fn=collate_mono3d)
+            torch.manual_seed(0)
+            model = MonoDetr3D(len(ds.classes), torch.tensor([ds.mean_dims[c] for c in ds.classes]),
+                               num_queries=5, decoder_layers=1)
+            opt = torch.optim.AdamW(model.parameters(), lr=1e-2)
+            criterion = SetCriterion(len(ds.classes))
+
+            train_out = io.StringIO()
+            with contextlib.redirect_stdout(train_out):
+                T.train_epoch(model, criterion, loader, opt, stub_feature_fn, stub_proposal_fn, "cpu",
+                              log_every=1)
+            self.assertIn("iter 1/1", train_out.getvalue())
+
+            valid_out = io.StringIO()
+            with contextlib.redirect_stdout(valid_out):
+                T.evaluate(model, criterion, loader, stub_feature_fn, stub_proposal_fn, "cpu", log_every=1)
+            self.assertIn("[valid] iter 1/1", valid_out.getvalue())
 
     def test_run_training_uses_dataset_mean_dims(self):
         with TemporaryDirectory() as d:

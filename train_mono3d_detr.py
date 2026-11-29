@@ -26,6 +26,9 @@ def parse_args(argv=None):
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--device", choices=("cuda", "mps", "cpu"))
     p.add_argument("--output", type=Path)
+    p.add_argument("--limit", type=int, default=None, help="Truncate the dataset to N samples for smoke tests.")
+    p.add_argument("--log-every", type=int, default=1,
+                   help="Print per-iteration progress every N iterations (0 disables).")
     args = p.parse_args(argv)
     if args.output is None:
         args.output = Path("runs/mono3d-detr") / f"{args.feature_mode}.pt"
@@ -55,13 +58,17 @@ def _step(model, criterion, batch, feature_fn, proposal_fn, dev):
 
 
 def train_epoch(model, criterion, loader, optimizer, feature_fn, proposal_fn, dev,
-                grad_accum=1, scaler=None, amp=False):
+                grad_accum=1, scaler=None, amp=False, log_every=0):
     """One training epoch; returns the mean total loss."""
+    import time
+
     import torch
 
     model.train()
     use_amp = amp and str(dev).startswith("cuda")
     total, count = 0.0, 0
+    num_batches = len(loader)
+    start = time.time()
     optimizer.zero_grad()
     for i, batch in enumerate(loader):
         with torch.autocast(device_type="cuda", enabled=use_amp):
@@ -77,17 +84,24 @@ def train_epoch(model, criterion, loader, optimizer, feature_fn, proposal_fn, de
             optimizer.zero_grad()
         total += loss.item()
         count += 1
+        if log_every and (i + 1) % log_every == 0:
+            elapsed = time.time() - start
+            print(f"  iter {i + 1}/{num_batches} loss={total / count:.4f} "
+                  f"({elapsed / count:.2f}s/it)")
     return total / max(count, 1)
 
 
-def evaluate(model, criterion, loader, feature_fn, proposal_fn, dev):
+def evaluate(model, criterion, loader, feature_fn, proposal_fn, dev, log_every=0):
     import torch
 
     model.eval()
     losses = []
+    num_batches = len(loader)
     with torch.no_grad():
-        for batch in loader:
+        for i, batch in enumerate(loader):
             losses.append(_step(model, criterion, batch, feature_fn, proposal_fn, dev)["total"].item())
+            if log_every and (i + 1) % log_every == 0:
+                print(f"  [valid] iter {i + 1}/{num_batches} loss={sum(losses) / len(losses):.4f}")
     return sum(losses) / max(len(losses), 1)
 
 
@@ -108,6 +122,8 @@ def run_training(args, feature_fn, proposal_fn):
         f0 = feature_fn(dataset[0]["image"].unsqueeze(0).to(dev))
     dataset.feature_size = tuple(f0.shape[-2:])
     dataset.flip_prob = args.flip_prob
+    if args.limit:
+        dataset.samples = dataset.samples[:args.limit]
     stems = [s["stem"] for s in dataset.samples]
     train_idx, valid_idx = split_indices(stems, set(_read_split(args.split_dir / "val.txt")))
     if not train_idx:
@@ -129,8 +145,10 @@ def run_training(args, feature_fn, proposal_fn):
     best = float("inf")
     for epoch in range(1, args.epochs + 1):
         train_loss = train_epoch(model, criterion, train_loader, optimizer, feature_fn, proposal_fn,
-                                 dev, args.grad_accum, scaler, amp)
-        valid_loss = evaluate(model, criterion, valid_loader, feature_fn, proposal_fn, dev) if valid_idx else train_loss
+                                 dev, args.grad_accum, scaler, amp, log_every=args.log_every)
+        valid_loss = (evaluate(model, criterion, valid_loader, feature_fn, proposal_fn, dev,
+                               log_every=args.log_every)
+                     if valid_idx else train_loss)
         print(f"epoch={epoch} train_loss={train_loss:.4f} valid_loss={valid_loss:.4f}")
         if valid_loss < best:
             best = valid_loss
