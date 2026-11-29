@@ -112,6 +112,21 @@ class DatasetTest(unittest.TestCase):
             self.assertTrue(torch.equal(plain["image"].flip(-1), flipped["image"]))
             self.assertTrue(torch.equal(plain["depth_map_target"].flip(-1), flipped["depth_map_target"]))
 
+    def test_non_square_image_size_resizes_to_height_width(self):
+        with TemporaryDirectory() as d:
+            root = Path(d)
+            for name in ("image", "label", "calib"):
+                (root / name).mkdir(exist_ok=True)
+            Image.new("RGB", (100, 50), (10, 20, 30)).save(root / "image" / "000000.png")
+            (root / "label" / "000000.txt").write_text(CAR)
+            (root / "calib" / "000000.txt").write_text("P2: " + " ".join(map(str, P2)) + "\n")
+            dataset = Mono3DDetrDataset(
+                root / "image", root / "label", root / "calib", feature_size=(4, 12), image_size=(32, 96)
+            )
+            sample = dataset[0]
+            self.assertEqual((3, 32, 96), tuple(sample["image"].shape))
+            self.assertEqual((4, 12), tuple(sample["depth_map_target"].shape))
+
     def test_horizontal_flip_twice_is_identity(self):
         with TemporaryDirectory() as d:
             s = dataset(build(Path(d), {"a": [CAR, PED]}))[0]

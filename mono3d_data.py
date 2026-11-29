@@ -57,9 +57,11 @@ class Mono3DDetrDataset(Dataset):
 
     def __init__(
         self, image_dir: Path, label_dir: Path, calib_dir: Path, feature_size: tuple[int, int],
-        image_size: int = 384, flip_prob: float = 0.0, split_file: Path | None = None, bins: int = 12,
+        image_size: int | tuple[int, int] = (384, 1280), flip_prob: float = 0.0, split_file: Path | None = None,
+        bins: int = 12,
     ) -> None:
-        self.image_size, self.feature_size, self.flip_prob, self.bins = image_size, tuple(feature_size), flip_prob, bins
+        self.image_size = (image_size, image_size) if isinstance(image_size, int) else tuple(image_size)
+        self.feature_size, self.flip_prob, self.bins = tuple(feature_size), flip_prob, bins
         stems = _read_split(split_file) if split_file else sorted(p.stem for p in Path(image_dir).glob("*.png"))
         self.samples = []
         for stem in stems:
@@ -97,12 +99,12 @@ class Mono3DDetrDataset(Dataset):
 
         s = self.samples[index]
         w, h = s["width"], s["height"]
-        size = self.image_size
+        size_h, size_w = self.image_size
         with Image.open(s["image"]) as source:
-            pixels = source.convert("RGB").resize((size, size))
-            image = torch.tensor(bytearray(pixels.tobytes()), dtype=torch.float32).view(size, size, 3)
+            pixels = source.convert("RGB").resize((size_w, size_h))  # PIL takes (width, height)
+            image = torch.tensor(bytearray(pixels.tobytes()), dtype=torch.float32).view(size_h, size_w, 3)
         image = image.permute(2, 0, 1) / 255.0
-        p2 = torch.tensor(rescale_p2(s["p2"], (w, h), (size, size)), dtype=torch.float32)
+        p2 = torch.tensor(rescale_p2(s["p2"], (w, h), (size_w, size_h)), dtype=torch.float32)
         targets = _empty_targets()
         objects = s["labels"]
         if objects:
