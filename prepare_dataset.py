@@ -6,6 +6,8 @@ import shutil
 import struct
 from pathlib import Path
 
+from kitti_classes import remap_class
+
 
 IGNORED_CLASSES = {"DontCare"}
 
@@ -39,6 +41,9 @@ def _labels(path: Path, width: int, height: int) -> list[dict]:
         fields = line.split()
         if len(fields) != 15 or fields[0] in IGNORED_CLASSES:
             continue
+        mapped_class = remap_class(fields[0])
+        if mapped_class is None:
+            continue
         left, top, right, bottom = map(float, fields[4:8])
         raw_height = float(fields[7]) - float(fields[5])
         left, right = max(0.0, left), min(float(width), right)
@@ -47,7 +52,7 @@ def _labels(path: Path, width: int, height: int) -> list[dict]:
             continue
         labels.append(
             {
-                "class_name": fields[0],
+                "class_name": mapped_class,
                 "truncation": float(fields[1]),
                 "occlusion": int(float(fields[2])),
                 "bbox": [left, top, right - left, bottom - top],

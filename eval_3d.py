@@ -6,9 +6,9 @@ import math
 from pathlib import Path
 
 import kitti_eval
+from kitti_classes import TARGET_CLASSES as EVAL_CLASSES
 from prepare_dataset import _calibration, _labels, _read_split
 
-EVAL_CLASSES = ("Car", "Pedestrian", "Cyclist")
 IOU_THRESHOLDS = {"Car": [0.7, 0.5], "Pedestrian": [0.5], "Cyclist": [0.5]}
 NOTE = "held-out Chen val split, not the KITTI test server"
 SPLIT_NAME = "Chen val"

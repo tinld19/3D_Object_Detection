@@ -102,7 +102,7 @@ class ConvertDatasetTest(unittest.TestCase):
             Image.new("RGB", (100, 100)).save(image_dir / "000000.png")
             (label_dir / "000000.txt").write_text(
                 "Car 0 0 0 -10 20 30 60 1 1 1 0 0 10 0\n"
-                "Van 0 0 0 50 50 90 90 1 1 1 0 0 20 0\n",
+                "Pedestrian 0 0 0 50 50 90 90 1 1 1 0 0 20 0\n",
                 encoding="utf-8",
             )
             (calib_dir / "000000.txt").write_text("P2: " + " ".join(["1"] * 12), encoding="utf-8")
@@ -143,6 +143,22 @@ class ConvertDatasetTest(unittest.TestCase):
 
             self.assertAlmostEqual(50.0, labels[0]["bbox_height_raw"])
             self.assertAlmostEqual(30.0, labels[0]["bbox"][3])
+
+
+class LabelsClassPolicyTest(unittest.TestCase):
+    def test_labels_merges_person_sitting_and_drops_van(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            path = Path(temporary_directory) / "000001.txt"
+            path.write_text(
+                "Car 0.00 0 -1.5 10 10 40 30 1.5 1.6 3.9 1.0 1.7 20.0 0.1\n"
+                "Person_sitting 0.00 0 -1.5 50 50 70 90 1.3 0.5 0.8 2.0 1.5 10.0 0.0\n"
+                "Van 0.00 0 -1.5 20 20 60 60 2.0 1.8 5.0 -3.0 1.6 15.0 0.0\n"
+                "DontCare -1 -1 -10 0 0 0 0 -1 -1 -1 -1000 -1000 -1000 -10\n",
+                encoding="utf-8",
+            )
+            labels = _labels(path, width=1242, height=375)
+        names = sorted(label["class_name"] for label in labels)
+        self.assertEqual(["Car", "Pedestrian"], names)
 
 
 class ReadSplitTest(unittest.TestCase):
