@@ -4,8 +4,9 @@ import struct
 import tempfile
 import unittest
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
-from prepare_dataset import _labels, _read_split, convert_dataset
+from prepare_dataset import _labels, _read_split, _repeat_factor, _write_split, convert_dataset
 import monocular_3d
 from monocular_3d import encode_yaw
 
@@ -159,6 +160,61 @@ class LabelsClassPolicyTest(unittest.TestCase):
             labels = _labels(path, width=1242, height=375)
         names = sorted(label["class_name"] for label in labels)
         self.assertEqual(["Car", "Pedestrian"], names)
+
+
+class RepeatFactorTest(unittest.TestCase):
+    def test_no_target_classes_present_gives_factor_one(self):
+        self.assertEqual(1, _repeat_factor(set(), {"Car": 0.9}))
+
+    def test_rare_class_gets_higher_factor_than_common_class(self):
+        freq = {"Car": 0.9, "Cyclist": 0.05}
+        self.assertGreater(_repeat_factor({"Cyclist"}, freq), _repeat_factor({"Car"}, freq))
+
+    def test_factor_is_capped(self):
+        freq = {"Cyclist": 0.001}
+        self.assertEqual(5, _repeat_factor({"Cyclist"}, freq, cap=5))
+
+    def test_factor_never_below_one(self):
+        freq = {"Car": 1.0}
+        self.assertEqual(1, _repeat_factor({"Car"}, freq))
+
+
+class WriteSplitOversampleTest(unittest.TestCase):
+    def _record(self, stem, width, height, class_names, image_dir):
+        image_path = image_dir / f"{stem}.png"
+        from PIL import Image
+        Image.new("RGB", (width, height)).save(image_path)
+        return {
+            "stem": stem, "image_path": image_path, "width": width, "height": height,
+            "labels": [{"class_name": n, "bbox": [0, 0, 10, 10], "dimensions": [1.5, 1.6, 3.9],
+                       "location": [0.0, 1.0, 10.0], "rotation_y": 0.0} for n in class_names],
+            "calibration": {"P2": [1.0] * 12},
+        }
+
+    def test_rare_class_image_is_duplicated_under_distinct_filenames_train_only(self):
+        with TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            image_dir = tmp / "src"
+            image_dir.mkdir()
+            records = [
+                self._record("000001", 100, 50, ["Car"], image_dir),
+                self._record("000002", 100, 50, ["Car"], image_dir),
+                self._record("000003", 100, 50, ["Car"], image_dir),
+                self._record("000004", 100, 50, ["Car"], image_dir),
+                self._record("000005", 100, 50, ["Cyclist"], image_dir),
+            ]
+            categories = [{"id": 1, "name": "Car", "supercategory": "Car"},
+                         {"id": 2, "name": "Cyclist", "supercategory": "Cyclist"}]
+            train_dir, valid_dir = tmp / "train", tmp / "valid"
+            _write_split(records, categories, train_dir, oversample=True)
+            _write_split(records, categories, valid_dir, oversample=False)
+
+            train_coco = json.loads((train_dir / "_annotations.coco.json").read_text())
+            valid_coco = json.loads((valid_dir / "_annotations.coco.json").read_text())
+        self.assertEqual(len(records), len(valid_coco["images"]))  # never duplicated
+        self.assertGreater(len(train_coco["images"]), len(records))  # Cyclist image duplicated
+        filenames = [img["file_name"] for img in train_coco["images"]]
+        self.assertEqual(len(filenames), len(set(filenames)))  # every file_name is unique
 
 
 class ReadSplitTest(unittest.TestCase):

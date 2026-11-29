@@ -2,11 +2,12 @@
 
 import argparse
 import json
+import math
 import shutil
 import struct
 from pathlib import Path
 
-from kitti_classes import remap_class
+from kitti_classes import TARGET_CLASSES, remap_class
 
 
 IGNORED_CLASSES = {"DontCare"}
@@ -65,39 +66,70 @@ def _labels(path: Path, width: int, height: int) -> list[dict]:
     return labels
 
 
-def _write_split(records: list[dict], categories: list[dict], output_dir: Path) -> None:
+def _repeat_factor(classes_present: set[str], image_freq: dict[str, float],
+                    threshold: float = 0.5, cap: int = 5) -> int:
+    """RFS-style repeat factor: how many times to duplicate an image containing these classes."""
+    eligible = [image_freq[c] for c in classes_present if image_freq.get(c, 0) > 0]
+    if not eligible:
+        return 1
+    factor = max(math.sqrt(threshold / freq) for freq in eligible)
+    return max(1, min(cap, round(factor)))
+
+
+def _repeat_count(record: dict, image_freq: dict[str, float]) -> int:
+    classes_present = {label["class_name"] for label in record["labels"]} & set(TARGET_CLASSES)
+    return _repeat_factor(classes_present, image_freq)
+
+
+def _write_split(records: list[dict], categories: list[dict], output_dir: Path, oversample: bool = False) -> None:
     output_dir.mkdir(parents=True, exist_ok=True)
     annotations, images = [], []
     annotation_id = 1
+    image_id = 1
     category_ids = {category["name"]: category["id"] for category in categories}
-    for image_id, record in enumerate(records, start=1):
-        destination = output_dir / record["image_path"].name
-        shutil.copy2(record["image_path"], destination)
-        images.append(
-            {
-                "id": image_id,
-                "file_name": destination.name,
-                "width": record["width"],
-                "height": record["height"],
-                "calibration": record["calibration"],
-            }
-        )
-        for label in record["labels"]:
-            bbox = label["bbox"]
-            annotations.append(
+    image_freq = {}
+    if oversample and records:
+        image_freq = {
+            class_name: sum(
+                1 for record in records if any(label["class_name"] == class_name for label in record["labels"])
+            )
+            / len(records)
+            for class_name in TARGET_CLASSES
+        }
+    for record in records:
+        repeat = _repeat_count(record, image_freq) if oversample else 1
+        for copy_index in range(repeat):
+            if copy_index == 0:
+                destination = output_dir / record["image_path"].name
+            else:
+                destination = output_dir / f"{record['image_path'].stem}__dup{copy_index}{record['image_path'].suffix}"
+            shutil.copy2(record["image_path"], destination)
+            images.append(
                 {
-                    "id": annotation_id,
-                    "image_id": image_id,
-                    "category_id": category_ids[label["class_name"]],
-                    "bbox": bbox,
-                    "area": bbox[2] * bbox[3],
-                    "iscrowd": 0,
-                    "dimensions": label["dimensions"],
-                    "location": label["location"],
-                    "rotation_y": label["rotation_y"],
+                    "id": image_id,
+                    "file_name": destination.name,
+                    "width": record["width"],
+                    "height": record["height"],
+                    "calibration": record["calibration"],
                 }
             )
-            annotation_id += 1
+            for label in record["labels"]:
+                bbox = label["bbox"]
+                annotations.append(
+                    {
+                        "id": annotation_id,
+                        "image_id": image_id,
+                        "category_id": category_ids[label["class_name"]],
+                        "bbox": bbox,
+                        "area": bbox[2] * bbox[3],
+                        "iscrowd": 0,
+                        "dimensions": label["dimensions"],
+                        "location": label["location"],
+                        "rotation_y": label["rotation_y"],
+                    }
+                )
+                annotation_id += 1
+            image_id += 1
     (output_dir / "_annotations.coco.json").write_text(
         json.dumps({"images": images, "annotations": annotations, "categories": categories}, indent=2), encoding="utf-8"
     )
@@ -132,8 +164,8 @@ def convert_dataset(
         raise FileNotFoundError("No matching KITTI image, label, and calibration files were found.")
     class_names = sorted({label["class_name"] for record in records for label in record["labels"]})
     categories = [{"id": index, "name": name, "supercategory": name} for index, name in enumerate(class_names, start=1)]
-    _write_split([r for r in records if r["stem"] in train_stems], categories, output_dir / "train")
-    _write_split([r for r in records if r["stem"] in val_stems], categories, output_dir / "valid")
+    _write_split([r for r in records if r["stem"] in train_stems], categories, output_dir / "train", oversample=True)
+    _write_split([r for r in records if r["stem"] in val_stems], categories, output_dir / "valid", oversample=False)
 
 
 def main() -> None:
