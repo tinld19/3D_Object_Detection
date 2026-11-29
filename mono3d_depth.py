@@ -25,6 +25,14 @@ def soft_argmax_depth(logits, bins=80, depth_min=2.0, depth_max=60.0):
     return (probs * values).sum(dim=-3)
 
 
+def _sine_depth_embed(depth_values, channels):
+    """Continuous sinusoidal positional encoding of scalar metric depth values. [...] -> [..., channels]."""
+    half = channels // 2
+    omega = 1.0 / (10000 ** (torch.arange(half, device=depth_values.device, dtype=depth_values.dtype) / half))
+    angles = depth_values.unsqueeze(-1) * omega
+    return torch.cat([angles.sin(), angles.cos()], dim=-1)
+
+
 class DepthPredictor(nn.Module):
     def __init__(self, channels=256, bins=80, depth_min=2.0, depth_max=60.0):
         super().__init__()
@@ -34,13 +42,15 @@ class DepthPredictor(nn.Module):
             nn.Conv2d(channels, channels, 3, padding=1), nn.ReLU(inplace=True),
         )
         self.logits_head = nn.Conv2d(channels, bins + 1, 1)
-        self.embed_head = nn.Conv2d(channels, channels, 1)
+        self.embed_refine = nn.Conv2d(channels, channels, 1)
 
     def forward(self, f):
         h = self.body(f)
         logits = self.logits_head(h)
         depth_map = soft_argmax_depth(logits, self.bins, self.depth_min, self.depth_max)
-        return logits, depth_map, self.embed_head(h)
+        depth_embed = _sine_depth_embed(depth_map, h.shape[1]).permute(0, 3, 1, 2)
+        depth_embed = self.embed_refine(depth_embed)
+        return logits, depth_map, depth_embed
 
 
 def sample_depth_at(depth_map, ref_points):

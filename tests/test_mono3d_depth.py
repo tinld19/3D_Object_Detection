@@ -3,7 +3,7 @@ import unittest
 
 import torch
 
-from mono3d_depth import DepthPredictor, sample_depth_at, soft_argmax_depth
+from mono3d_depth import DepthPredictor, _sine_depth_embed, sample_depth_at, soft_argmax_depth
 from mono3d_targets import bin_value
 
 
@@ -35,6 +35,17 @@ class SoftArgmaxTest(unittest.TestCase):
         self.assertTrue(((d >= 2.0 - 1e-4) & (d <= 60.0)).all())
 
 
+class SineDepthEmbedTest(unittest.TestCase):
+    def test_different_depths_give_different_embeddings(self):
+        out = _sine_depth_embed(torch.tensor([1.0, 50.0]), 8)
+        self.assertEqual((2, 8), tuple(out.shape))
+        self.assertFalse(torch.allclose(out[0], out[1]))
+
+    def test_equal_depths_give_identical_embeddings(self):
+        out = _sine_depth_embed(torch.tensor([3.0, 3.0]), 8)
+        torch.testing.assert_close(out[0], out[1])
+
+
 class DepthPredictorTest(unittest.TestCase):
     def test_shapes_and_range(self):
         m = DepthPredictor()
@@ -44,6 +55,11 @@ class DepthPredictorTest(unittest.TestCase):
         self.assertEqual(tuple(emb.shape), (1, 256, 24, 24))
         self.assertTrue(torch.isfinite(dm).all())
         self.assertTrue(((dm >= 2.0 - 1e-4) & (dm <= 60.0)).all())
+
+    def test_embedding_head_is_refine_conv(self):
+        m = DepthPredictor()
+        self.assertFalse(hasattr(m, "embed_head"))
+        self.assertTrue(hasattr(m, "embed_refine"))
 
 
 class SampleTest(unittest.TestCase):
