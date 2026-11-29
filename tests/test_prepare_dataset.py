@@ -161,6 +161,20 @@ class LabelsClassPolicyTest(unittest.TestCase):
         names = sorted(label["class_name"] for label in labels)
         self.assertEqual(["Car", "Pedestrian"], names)
 
+    def test_labels_with_remap_false_keeps_raw_class_names(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            path = Path(temporary_directory) / "000001.txt"
+            path.write_text(
+                "Car 0.00 0 -1.5 10 10 40 30 1.5 1.6 3.9 1.0 1.7 20.0 0.1\n"
+                "Person_sitting 0.00 0 -1.5 50 50 70 90 1.3 0.5 0.8 2.0 1.5 10.0 0.0\n"
+                "Van 0.00 0 -1.5 20 20 60 60 2.0 1.8 5.0 -3.0 1.6 15.0 0.0\n"
+                "DontCare -1 -1 -10 0 0 0 0 -1 -1 -1 -1000 -1000 -1000 -10\n",
+                encoding="utf-8",
+            )
+            labels = _labels(path, width=1242, height=375, remap=False)
+        names = sorted(label["class_name"] for label in labels)
+        self.assertEqual(["Car", "Person_sitting", "Van"], names)
+
 
 class RepeatFactorTest(unittest.TestCase):
     def test_no_target_classes_present_gives_factor_one(self):

@@ -36,15 +36,18 @@ def _calibration(path: Path) -> dict[str, list[float]]:
     return values
 
 
-def _labels(path: Path, width: int, height: int) -> list[dict]:
+def _labels(path: Path, width: int, height: int, remap: bool = True) -> list[dict]:
     labels = []
     for line in path.read_text(encoding="utf-8").splitlines():
         fields = line.split()
         if len(fields) != 15 or fields[0] in IGNORED_CLASSES:
             continue
-        mapped_class = remap_class(fields[0])
-        if mapped_class is None:
-            continue
+        if remap:
+            class_name = remap_class(fields[0])
+            if class_name is None:
+                continue
+        else:
+            class_name = fields[0]
         left, top, right, bottom = map(float, fields[4:8])
         raw_height = float(fields[7]) - float(fields[5])
         left, right = max(0.0, left), min(float(width), right)
@@ -53,7 +56,7 @@ def _labels(path: Path, width: int, height: int) -> list[dict]:
             continue
         labels.append(
             {
-                "class_name": mapped_class,
+                "class_name": class_name,
                 "truncation": float(fields[1]),
                 "occlusion": int(float(fields[2])),
                 "bbox": [left, top, right - left, bottom - top],

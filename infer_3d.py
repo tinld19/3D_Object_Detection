@@ -115,13 +115,20 @@ def _predict_arch_b(args, state, selected_device, image, p2, image_width, image_
 
     classes = state["classes"]
     feature_mode = state["feature_mode"]
-    size = state.get("image_size", (384, 1280))
+    size = state.get("image_size", 384)
     size_h, size_w = (size, size) if isinstance(size, int) else tuple(size)
     mean_dims = state["mean_dims"]
     mean_dims = [mean_dims[c] for c in classes] if isinstance(mean_dims, dict) else mean_dims
     model = MonoDetr3D(len(classes), mean_dims, feature_mode=feature_mode,
                        num_queries=state.get("num_queries", 50),
                        decoder_layers=state.get("decoder_layers", 3)).to(selected_device)
+    if any(key.startswith("depth_predictor.embed_head") for key in state["state_dict"]):
+        raise SystemExit(
+            "This checkpoint predates the depth-embedding refinement (its DepthPredictor still has "
+            "'embed_head', not 'embed_refine') and cannot be loaded by the current model — the weights "
+            "are not a renamed/compatible layer, they compute something structurally different. "
+            "Evaluate this checkpoint by checking out the pre-refinement commit instead (git checkout 6ad4ab5)."
+        )
     model.load_state_dict(state["state_dict"])
     model.eval()
     feature_fn, proposal_fn = _make_b_fns(args, selected_device)

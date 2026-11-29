@@ -25,9 +25,15 @@ LIMITATIONS_B = [
 
 
 def assemble_gt(label_path, width, height):
-    """Ground truths for one frame; label-free or DontCare-only frames give []."""
+    """Ground truths for one frame; label-free or DontCare-only frames give [].
+
+    Uses raw (un-remapped) KITTI class names: kitti_eval.py's neighbour-suppression
+    logic (e.g. Car/Van, Pedestrian/Person_sitting) needs the original 8-class names to
+    match its own NEIGHBOURS table, exactly as before the 3-class training policy existed.
+    The 3-class remap is for training data only (prepare_dataset.convert_dataset,
+    Mono3DDetrDataset), never for eval ground truth."""
     gts = []
-    for label in _labels(Path(label_path), width, height):
+    for label in _labels(Path(label_path), width, height, remap=False):
         h, w, l = label["dimensions"]
         x, y, z = label["location"]
         gts.append({
@@ -58,15 +64,21 @@ def compare(paths):
 
 
 def _make_b_fns(args, dev):
-    """Real frozen feature adapter and RF-DETR proposal source (replaceable in tests),
-    letterbox-wrapped since RF-DETR/DINOv2 only accepts square input."""
+    """Real frozen feature adapter and RF-DETR proposal source (replaceable in tests).
+
+    Only the feature path is letterbox-wrapped: the frozen DINOv2 backbone (via
+    RFDETRDinoAdapter.forward) only accepts square input. The proposal source is fed the
+    raw (possibly non-square) image directly, since RFDETRNano.predict() already resizes
+    its input internally and squashing it into a padded square canvas first would shrink
+    the real image content well below what RF-DETR saw during training, hurting proposal
+    recall."""
     from mono3d_encoder import RFDETRProposalSource
-    from mono3d_letterbox import wrap_feature_fn, wrap_proposal_fn
+    from mono3d_letterbox import wrap_feature_fn
     from monocular_3d import RFDETRDinoAdapter
 
     adapter = RFDETRDinoAdapter(args.rfdetr_checkpoint).to(dev).eval()
     source = RFDETRProposalSource(args.rfdetr_checkpoint)
-    return wrap_feature_fn(adapter), wrap_proposal_fn(source)
+    return wrap_feature_fn(adapter), source
 
 
 def decode_arch_b(model, feature_fn, proposal_fn, pixels, p2, classes, image_size, score_thr, mode):
@@ -90,13 +102,20 @@ def _images_b(args, state, dev):
 
     classes = state["classes"]
     feature_mode = state["feature_mode"]
-    size = state.get("image_size", (384, 1280))
+    size = state.get("image_size", 384)
     size_h, size_w = (size, size) if isinstance(size, int) else tuple(size)
     md = state["mean_dims"]
     md = [md[c] for c in classes] if isinstance(md, dict) else md
     model = MonoDetr3D(len(classes), md, feature_mode=feature_mode,
                        num_queries=state.get("num_queries", 50),
                        decoder_layers=state.get("decoder_layers", 3)).to(dev)
+    if any(key.startswith("depth_predictor.embed_head") for key in state["state_dict"]):
+        raise SystemExit(
+            "This checkpoint predates the depth-embedding refinement (its DepthPredictor still has "
+            "'embed_head', not 'embed_refine') and cannot be loaded by the current model — the weights "
+            "are not a renamed/compatible layer, they compute something structurally different. "
+            "Evaluate this checkpoint by checking out the pre-refinement commit instead (git checkout 6ad4ab5)."
+        )
     model.load_state_dict(state["state_dict"])
     model.eval()
     feature_fn, proposal_fn = _make_b_fns(args, dev)

@@ -28,6 +28,15 @@ class TestAssembleGt(unittest.TestCase):
             self.assertEqual(gts[0]["class"], "Car")
             self.assertEqual(gts[0]["box"], (1.5, 1.6, 3.9, 1.0, 1.7, 20.0, 0.1))
 
+    def test_assemble_gt_keeps_raw_van_class_for_kitti_eval_neighbour_logic(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "000004.txt"
+            path.write_text(
+                "Van 0.00 0 -1.5 20 20 60 60 2.0 1.8 5.0 -3.0 1.6 15.0 0.0\n")
+            gts = eval_3d.assemble_gt(path, 1242, 375)
+            self.assertEqual(len(gts), 1)
+            self.assertEqual(gts[0]["class"], "Van")
+
 
 @unittest.skipUnless(importlib.util.find_spec("rfdetr"), "rfdetr not installed")
 class TestPipeline(unittest.TestCase):
@@ -162,6 +171,57 @@ class TestArchB(unittest.TestCase):
             MonoDetr3D.predict = original
             eval_3d._make_b_fns = original_make
         self.assertEqual(data["arch"], "b")
+
+    def test_images_b_rejects_pre_refinement_embed_head_checkpoint_before_load_state_dict(self):
+        import torch
+
+        load_calls = []
+        with tempfile.TemporaryDirectory() as tmp:
+            args = self._setup(tmp)
+            state = {
+                "classes": ["Car", "Pedestrian"], "mean_dims": [[1.5, 1.6, 3.9], [1.7, 0.6, 0.8]],
+                "feature_mode": "fusion", "image_size": (32, 32), "num_queries": 4,
+                "decoder_layers": 1,
+                "state_dict": {"depth_predictor.embed_head.weight": torch.zeros(1)},
+            }
+            from mono3d_model import MonoDetr3D
+
+            original = MonoDetr3D.load_state_dict
+            MonoDetr3D.load_state_dict = lambda self, *a, **k: load_calls.append(True)
+            try:
+                with self.assertRaises(SystemExit) as ctx:
+                    eval_3d._images_b(args, state, "cpu")
+            finally:
+                MonoDetr3D.load_state_dict = original
+        self.assertEqual(load_calls, [])
+        message = str(ctx.exception)
+        self.assertIn("embed_head", message)
+        self.assertIn("pre-refinement", message)
+
+    def test_images_b_defaults_to_square_384_when_image_size_missing(self):
+        import torch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            args = self._setup(tmp)
+            mean_dims = [[1.5, 1.6, 3.9], [1.7, 0.6, 0.8]]
+            from mono3d_model import MonoDetr3D
+
+            model = MonoDetr3D(2, mean_dims, feature_mode="fusion", num_queries=4, decoder_layers=1)
+            state = {
+                "classes": ["Car", "Pedestrian"], "mean_dims": mean_dims,
+                "feature_mode": "fusion", "num_queries": 4, "decoder_layers": 1,
+                "state_dict": model.state_dict(),
+            }
+            seen = {}
+            original_make = eval_3d._make_b_fns
+            eval_3d._make_b_fns = lambda args, dev: (
+                lambda x: (seen.setdefault("shape", tuple(x.shape)), torch.zeros(1, 256, 4, 4))[1],
+                lambda x: [{"boxes2d": torch.zeros(0, 4), "scores": torch.zeros(0)}])
+            try:
+                eval_3d._images_b(args, state, "cpu")
+            finally:
+                eval_3d._make_b_fns = original_make
+        self.assertEqual(seen["shape"], (1, 3, 384, 384))
 
     def test_compare_keys_by_arch_and_mode(self):
         import json

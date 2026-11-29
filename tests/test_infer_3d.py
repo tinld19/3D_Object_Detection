@@ -83,6 +83,41 @@ class ArchBDispatchTest(unittest.TestCase):
             restore()
         self.assertEqual([], out)
 
+    def test_predict_arch_b_rejects_pre_refinement_embed_head_checkpoint_before_load_state_dict(self):
+        import argparse
+        import torch
+        from PIL import Image
+        from mono3d_model import MonoDetr3D
+
+        def fake_predict(self, f0, proposals, p2, image_size, score_thr=0.05, mode=None):
+            return [[]]
+
+        restore = self._patch(fake_predict)
+        load_calls = []
+        original_load = MonoDetr3D.load_state_dict
+        MonoDetr3D.load_state_dict = lambda self, *a, **k: load_calls.append(True)
+        try:
+            state = {
+                "classes": ["Car", "Pedestrian"], "mean_dims": [[1.5, 1.6, 3.9], [1.7, 0.6, 0.8]],
+                "feature_mode": "fusion", "image_size": (32, 32), "num_queries": 4,
+                "decoder_layers": 1,
+                "state_dict": {"depth_predictor.embed_head.weight": torch.zeros(1)},
+            }
+            args = argparse.Namespace(rfdetr_checkpoint=Path("rf.pth"), confidence=0.5)
+            image = Image.new("RGB", (64, 32))
+            p2 = [700.0, 0.0, 32.0, 0.0, 0.0, 700.0, 16.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+
+            from infer_3d import _predict_arch_b
+            with self.assertRaises(SystemExit) as ctx:
+                _predict_arch_b(args, state, "cpu", image, p2, 64, 32)
+        finally:
+            MonoDetr3D.load_state_dict = original_load
+            restore()
+        self.assertEqual(load_calls, [])
+        message = str(ctx.exception)
+        self.assertIn("embed_head", message)
+        self.assertIn("pre-refinement", message)
+
     def test_main_draws_cuboid_for_arch_b_checkpoint(self):
         import sys
         import torch
