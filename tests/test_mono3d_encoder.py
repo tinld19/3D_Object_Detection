@@ -30,12 +30,15 @@ class TrainableEncoderTest(unittest.TestCase):
 
 class ProposalSourceTest(unittest.TestCase):
     def test_converts_xyxy_pixels_to_normalized_cxcywh(self):
-        def predict(image):
-            return {
-                "xyxy": np.array([[10.0, 20.0, 50.0, 60.0]]),
-                "confidence": np.array([0.9]),
-                "class_id": np.array([2]),
-            }
+        def predict(images):
+            return [
+                {
+                    "xyxy": np.array([[10.0, 20.0, 50.0, 60.0]]),
+                    "confidence": np.array([0.9]),
+                    "class_id": np.array([2]),
+                }
+                for _ in images
+            ]
 
         src = mono3d_encoder.RFDETRProposalSource("ckpt", predict_fn=predict)
         out = src(torch.rand(1, 3, 100, 200))
@@ -52,14 +55,29 @@ class ProposalSourceTest(unittest.TestCase):
     def test_empty_detections(self):
         src = mono3d_encoder.RFDETRProposalSource(
             "ckpt",
-            predict_fn=lambda im: {
-                "xyxy": np.zeros((0, 4)),
-                "confidence": np.zeros(0),
-                "class_id": np.zeros(0, dtype=int),
-            },
+            predict_fn=lambda ims: [
+                {
+                    "xyxy": np.zeros((0, 4)),
+                    "confidence": np.zeros(0),
+                    "class_id": np.zeros(0, dtype=int),
+                }
+                for _ in ims
+            ],
         )
         out = src(torch.rand(2, 3, 64, 64))
         self.assertEqual((0, 4), tuple(out[1]["boxes2d"].shape))
+
+    def test_sends_whole_batch_in_one_predict_call(self):
+        calls = []
+
+        def predict(images):
+            calls.append(len(images))
+            return [{"xyxy": np.zeros((0, 4)), "confidence": np.zeros(0), "class_id": np.zeros(0, dtype=int)}
+                    for _ in images]
+
+        src = mono3d_encoder.RFDETRProposalSource("ckpt", predict_fn=predict)
+        src(torch.rand(5, 3, 32, 32))
+        self.assertEqual([5], calls)
 
 
 if __name__ == "__main__":

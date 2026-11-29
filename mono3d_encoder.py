@@ -13,9 +13,12 @@ def _to_tensor(value, dtype):
 class RFDETRProposalSource(nn.Module):
     """Runs a frozen RF-DETR and returns normalized-cxcywh 2D proposals.
 
-    ``predict_fn(image)`` takes one image (Tensor[3,H,W], values in [0,1]) and
-    returns an object/dict exposing ``xyxy`` [P,4] pixels, ``confidence`` [P]
-    and ``class_id`` [P] (attribute or key access, as supervision.Detections).
+    ``predict_fn(images)`` takes a *list* of images (each Tensor[3,H,W], values
+    in [0,1]) and returns a list of objects/dicts, one per input image in
+    order, each exposing ``xyxy`` [P,4] pixels, ``confidence`` [P] and
+    ``class_id`` [P] (attribute or key access, as supervision.Detections).
+    The whole batch is sent to RF-DETR in one call so it runs as a single
+    batched forward pass instead of one forward per image.
     """
 
     def __init__(self, checkpoint, predict_fn=None):
@@ -30,7 +33,7 @@ class RFDETRProposalSource(nn.Module):
             from rfdetr import RFDETRNano  # lazy: only needed in production
 
             model = RFDETRNano.from_checkpoint(str(self.checkpoint))
-            self._predict_fn = lambda image: model.predict(image)
+            self._predict_fn = lambda images: model.predict(images, include_source_image=False)
         return self._predict_fn
 
     @staticmethod
@@ -41,9 +44,9 @@ class RFDETRProposalSource(nn.Module):
     def forward(self, images):
         predict = self._get_predict()
         height, width = images.shape[-2:]
+        detections = predict(list(images))
         out = []
-        for image in images:
-            det = predict(image)
+        for det in detections:
             xyxy = _to_tensor(self._field(det, "xyxy"), torch.float32).reshape(-1, 4)
             x1, y1, x2, y2 = xyxy.unbind(-1)
             boxes = torch.stack(
