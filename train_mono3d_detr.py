@@ -29,6 +29,8 @@ def parse_args(argv=None):
     p.add_argument("--limit", type=int, default=None, help="Truncate the dataset to N samples for smoke tests.")
     p.add_argument("--log-every", type=int, default=1,
                    help="Print per-iteration progress every N iterations (0 disables).")
+    p.add_argument("--early-stopping-patience", type=int, default=7,
+                   help="Stop training after this many consecutive epochs without a validation-loss improvement.")
     args = p.parse_args(argv)
     if args.output is None:
         args.output = Path("runs/mono3d-detr") / f"{args.feature_mode}.pt"
@@ -142,7 +144,7 @@ def run_training(args, feature_fn, proposal_fn):
             "feature_mode": args.feature_mode, "feature_size": tuple(dataset.feature_size),
             "image_size": args.image_size, "num_queries": args.num_queries,
             "decoder_layers": args.decoder_layers, "rfdetr_checkpoint": str(args.rfdetr_checkpoint)}
-    best = float("inf")
+    best, epochs_since_improve = float("inf"), 0
     for epoch in range(1, args.epochs + 1):
         train_loss = train_epoch(model, criterion, train_loader, optimizer, feature_fn, proposal_fn,
                                  dev, args.grad_accum, scaler, amp, log_every=args.log_every)
@@ -151,8 +153,13 @@ def run_training(args, feature_fn, proposal_fn):
                      if valid_idx else train_loss)
         print(f"epoch={epoch} train_loss={train_loss:.4f} valid_loss={valid_loss:.4f}")
         if valid_loss < best:
-            best = valid_loss
+            best, epochs_since_improve = valid_loss, 0
             save_checkpoint(args.output, model, meta)
+        else:
+            epochs_since_improve += 1
+            if epochs_since_improve >= args.early_stopping_patience:
+                print(f"Early stopping at epoch {epoch} (no improvement for {args.early_stopping_patience} epochs)")
+                break
     return best
 
 

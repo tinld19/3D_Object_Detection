@@ -3,6 +3,7 @@ import io
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest import mock
 
 import torch
 from torch.utils.data import DataLoader
@@ -32,6 +33,22 @@ def make_root(root):
     return root
 
 
+class EarlyStopDecisionTest(unittest.TestCase):
+    def test_stops_after_patience_epochs_without_improvement(self):
+        losses = [1.0, 1.1, 1.2, 1.3, 1.1, 1.2, 1.3, 1.4, 1.5]  # improves once (epoch 1), then plateaus
+        stop_epoch = None
+        best, since_improve = float("inf"), 0
+        for epoch, loss in enumerate(losses, start=1):
+            if loss < best:
+                best, since_improve = loss, 0
+            else:
+                since_improve += 1
+                if since_improve >= 2:  # small patience for a fast test
+                    stop_epoch = epoch
+                    break
+        self.assertEqual(3, stop_epoch)
+
+
 class ArgsTest(unittest.TestCase):
     def test_defaults(self):
         a = T.parse_args(["--rfdetr-checkpoint", "c.pth"])
@@ -46,6 +63,14 @@ class ArgsTest(unittest.TestCase):
     def test_limit_parses(self):
         a = T.parse_args(["--rfdetr-checkpoint", "c.pth", "--limit", "5"])
         self.assertEqual(a.limit, 5)
+
+    def test_early_stopping_patience_default(self):
+        a = T.parse_args(["--rfdetr-checkpoint", "c.pth"])
+        self.assertEqual(a.early_stopping_patience, 7)
+
+    def test_early_stopping_patience_parses(self):
+        a = T.parse_args(["--rfdetr-checkpoint", "c.pth", "--early-stopping-patience", "2"])
+        self.assertEqual(a.early_stopping_patience, 2)
 
     def test_output_per_mode(self):
         a = T.parse_args(["--rfdetr-checkpoint", "c.pth", "--feature-mode", "rgb"])
@@ -125,6 +150,44 @@ class TrainTest(unittest.TestCase):
         self.assertEqual(ck["mean_dims"], ds.mean_dims)
         self.assertEqual(ck["classes"], ds.classes)
         self.assertEqual(tuple(ck["feature_size"]), FS)
+
+    def test_run_training_stops_early_and_keeps_best_checkpoint(self):
+        # Stub out evaluate() to return a scripted, never-improving-after-epoch-1 sequence of
+        # validation losses so the stop decision is deterministic, independent of real training
+        # dynamics on tiny random data. --epochs is set far above patience(2) + first-improvement
+        # epoch(1), so stopping early (not the epoch budget) is what ends the loop.
+        with TemporaryDirectory() as d:
+            root = make_root(Path(d))
+            out = root / "out" / "m.pt"
+            args = T.parse_args(["--rfdetr-checkpoint", "c", "--image-dir", str(root / "image"),
+                                 "--label-dir", str(root / "label"), "--calib-dir", str(root / "calib"),
+                                 "--split-dir", str(root), "--epochs", "10", "--batch-size", "2",
+                                 "--output", str(out), "--device", "cpu",
+                                 "--early-stopping-patience", "2"])
+            args.image_size, args.num_queries, args.decoder_layers = 48, 5, 1
+            (root / "val.txt").write_text("000002\n")
+
+            scripted_losses = iter([1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9])
+            real_save_checkpoint = T.save_checkpoint
+            saved_params = {}
+
+            def spy_save_checkpoint(path, model, meta):
+                saved_params["snapshot"] = {k: v.detach().clone() for k, v in model.state_dict().items()}
+                real_save_checkpoint(path, model, meta)
+
+            with mock.patch.object(T, "evaluate", side_effect=lambda *a, **k: next(scripted_losses)) as mock_eval, \
+                 mock.patch.object(T, "save_checkpoint", side_effect=spy_save_checkpoint):
+                best = T.run_training(args, stub_feature_fn, stub_proposal_fn)
+
+            # Only 3 epochs ran (improve at 1, no-improve at 2 and 3 >= patience 2), well short
+            # of the --epochs 10 budget.
+            self.assertEqual(mock_eval.call_count, 3)
+            self.assertAlmostEqual(best, 1.0)
+
+            ck = torch.load(out, weights_only=False)
+        self.assertEqual(set(saved_params["snapshot"]), set(ck["state_dict"]))
+        for key, snap_p in saved_params["snapshot"].items():
+            self.assertTrue(torch.equal(snap_p, ck["state_dict"][key]))
 
 
 if __name__ == "__main__":
