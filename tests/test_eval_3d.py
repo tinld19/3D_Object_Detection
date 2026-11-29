@@ -36,7 +36,7 @@ class TestPipeline(unittest.TestCase):
 
 
 class TestArchB(unittest.TestCase):
-    def _setup(self, tmp):
+    def _setup(self, tmp, image_size=(32, 32)):
         import argparse
         import torch
         from PIL import Image
@@ -55,7 +55,7 @@ class TestArchB(unittest.TestCase):
         model = MonoDetr3D(2, mean_dims, feature_mode="fusion", num_queries=4, decoder_layers=1)
         ckpt = tmp / "b.pt"
         torch.save({"arch": "b", "classes": ["Car", "Pedestrian"], "mean_dims": mean_dims,
-                    "feature_mode": "fusion", "image_size": 32, "num_queries": 4,
+                    "feature_mode": "fusion", "image_size": image_size, "num_queries": 4,
                     "decoder_layers": 1, "state_dict": model.state_dict()}, ckpt)
         return argparse.Namespace(
             three_d_checkpoint=ckpt, rfdetr_checkpoint=tmp / "rf.pth", device="cpu",
@@ -104,6 +104,34 @@ class TestArchB(unittest.TestCase):
         self.assertEqual(seen["mode"], "fusion")
         self.assertEqual(len(seen["p2"][0]), 12)
         self.assertAlmostEqual(seen["p2"][0][0], 350.0)  # 700 * 32/64
+
+    def test_arch_b_dispatch_accepts_legacy_int_image_size(self):
+        import json
+        import torch
+        from mono3d_model import MonoDetr3D
+
+        seen = {}
+
+        def fake_predict(self, f0, proposals, p2, image_size, score_thr=0.05, mode=None):
+            seen.update(image_size=image_size)
+            return [[{"score": 0.9, "class": 0, "box": (1.5, 1.6, 3.9, 1.0, 1.7, 20.0, 0.1)}]]
+
+        feature_fn = lambda x: torch.zeros(1, 256, 4, 4)
+        proposal_fn = lambda x: [{"boxes2d": torch.zeros(0, 4)}]
+        original = MonoDetr3D.predict
+        original_make = eval_3d._make_b_fns
+        MonoDetr3D.predict = fake_predict
+        eval_3d._make_b_fns = lambda args, dev: (feature_fn, proposal_fn)
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                args = self._setup(tmp, image_size=32)
+                eval_3d.evaluate_checkpoint(args)
+                data = json.loads(args.output.read_text())
+        finally:
+            MonoDetr3D.predict = original
+            eval_3d._make_b_fns = original_make
+        self.assertEqual(seen["image_size"], (32, 32))
+        self.assertEqual(data["arch"], "b")
 
     def test_arch_b_trainer_checkpoint_with_dict_mean_dims_end_to_end(self):
         import json

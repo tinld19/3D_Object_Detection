@@ -88,7 +88,8 @@ def _images_b(args, state, dev):
 
     classes = state["classes"]
     feature_mode = state["feature_mode"]
-    size = int(state.get("image_size", 384))
+    size = state.get("image_size", (384, 1280))
+    size_h, size_w = (size, size) if isinstance(size, int) else tuple(size)
     md = state["mean_dims"]
     md = [md[c] for c in classes] if isinstance(md, dict) else md
     model = MonoDetr3D(len(classes), md, feature_mode=feature_mode,
@@ -109,12 +110,12 @@ def _images_b(args, state, dev):
             image = source.convert("RGB")
         width, height = image.size
         gts = assemble_gt(args.label_dir / f"{stem}.txt", width, height)
-        resized = image.resize((size, size))
-        pixels = torch.tensor(bytearray(resized.tobytes()), dtype=torch.float32).view(size, size, 3)
+        resized = image.resize((size_w, size_h))
+        pixels = torch.tensor(bytearray(resized.tobytes()), dtype=torch.float32).view(size_h, size_w, 3)
         pixels = pixels.permute(2, 0, 1).div_(255).unsqueeze(0).to(dev)
-        p2_in = rescale_p2(p2, (width, height), (size, size))
+        p2_in = rescale_p2(p2, (width, height), (size_w, size_h))
         preds = decode_arch_b(model, feature_fn, proposal_fn, pixels, p2_in, classes,
-                              (size, size), args.score_thr, feature_mode)
+                              (size_h, size_w), args.score_thr, feature_mode)
         images.append({"preds": preds, "gts": gts})
     return images
 

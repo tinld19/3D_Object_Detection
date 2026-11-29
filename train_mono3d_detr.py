@@ -31,10 +31,13 @@ def parse_args(argv=None):
                    help="Print per-iteration progress every N iterations (0 disables).")
     p.add_argument("--early-stopping-patience", type=int, default=7,
                    help="Stop training after this many consecutive epochs without a validation-loss improvement.")
+    p.add_argument("--image-height", type=int, default=384)
+    p.add_argument("--image-width", type=int, default=1280)
     args = p.parse_args(argv)
     if args.output is None:
         args.output = Path("runs/mono3d-detr") / f"{args.feature_mode}.pt"
-    args.image_size, args.num_queries, args.decoder_layers = 384, 50, 3
+    args.image_size = (args.image_height, args.image_width)
+    args.num_queries, args.decoder_layers = 50, 3
     return args
 
 

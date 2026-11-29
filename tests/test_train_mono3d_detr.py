@@ -80,6 +80,14 @@ class ArgsTest(unittest.TestCase):
         with self.assertRaises(SystemExit):
             T.parse_args([])
 
+    def test_default_image_size_is_height_384_width_1280(self):
+        args = T.parse_args(["--rfdetr-checkpoint", "x"])
+        self.assertEqual((384, 1280), args.image_size)
+
+    def test_image_height_width_flags_override(self):
+        args = T.parse_args(["--rfdetr-checkpoint", "x", "--image-height", "288", "--image-width", "960"])
+        self.assertEqual((288, 960), args.image_size)
+
 
 class SaveTest(unittest.TestCase):
     def test_save_checkpoint(self):

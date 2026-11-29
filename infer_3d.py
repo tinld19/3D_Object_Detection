@@ -1,4 +1,4 @@
-"""Draw RF-DETR proposal-backed 3D cuboids from a trained 3D-stage checkpoint."""
+"""Draw RF-DETR proposal-backed 3D cuboids from a trained 3D-stage checkpoint (arch a or b)."""
 
 import argparse
 import math
@@ -58,6 +58,87 @@ def device() -> str:
     return "mps" if torch.backends.mps.is_available() else "cpu"
 
 
+def _predict_arch_a(args, state, selected_device, image, p2, image_width, image_height):
+    """Approach-A (ForegroundDepth3DRegressor) path; returns (dims, location, yaw, score, name) per detection."""
+    import torch
+    from rfdetr import RFDETRNano
+
+    classes = state["classes"]
+    class_ids = {name: index for index, name in enumerate(classes)}
+    three_d = ForegroundDepth3DRegressor(len(classes), feature_mode=state.get("feature_mode", "fusion")).to(selected_device)
+    three_d.load_state_dict(state["state_dict"])
+    three_d.eval()
+    mean = torch.as_tensor(state["target_mean"], device=selected_device)
+    std = torch.as_tensor(state["target_std"], device=selected_device)
+    detector = RFDETRNano.from_checkpoint(args.rfdetr_checkpoint, device=selected_device)
+    adapter = RFDETRDinoAdapter(args.rfdetr_checkpoint, loader=lambda _path: detector).to(selected_device)
+
+    detections = detector.predict(image, threshold=args.confidence, include_source_image=False)
+    matched = [
+        (box, float(score), str(name))
+        for box, score, name in zip(detections.xyxy, detections.confidence, detections.data["class_name"])
+        if str(name) in class_ids
+    ]
+    out = []
+    if matched:
+        resized = image.resize((384, 384))
+        pixels = torch.tensor(bytearray(resized.tobytes()), dtype=torch.float32).view(384, 384, 3)
+        boxes = torch.tensor(
+            [[left / image_width, top / image_height, (right - left) / image_width, (bottom - top) / image_height]
+             for (left, top, right, bottom), _, _ in matched], dtype=torch.float32, device=selected_device,
+        )
+        geometry = torch.cat((boxes, torch.tensor(
+            [p2[0] / image_width, p2[5] / image_height, p2[2] / image_width, p2[6] / image_height],
+            dtype=torch.float32, device=selected_device,
+        ).expand(len(matched), -1)), dim=1)
+        class_tensor = torch.tensor([class_ids[name] for _, _, name in matched], dtype=torch.long, device=selected_device)
+        with torch.no_grad():
+            features = adapter(pixels.permute(2, 0, 1).div_(255).unsqueeze(0).to(selected_device))
+            predictions, _ = three_d(features, [boxes], [class_tensor], [geometry])
+        for (_, confidence, name), prediction in zip(matched, predictions[0]):
+            h, w, l, x, y, z, sine, cosine = (prediction * std + mean).tolist()
+            out.append(((h, w, l), (x, y, z), math.atan2(sine, cosine), confidence, name))
+    return out
+
+
+def _predict_arch_b(args, state, selected_device, image, p2, image_width, image_height):
+    """Approach-B (MonoDetr3D) path; returns (dims, location, yaw, score, name) per detection.
+
+    Reuses eval_3d's model-building (_make_b_fns) and single-image decode (decode_arch_b)
+    so the inference path matches the evaluation path exactly.
+    """
+    import torch
+
+    from eval_3d import _make_b_fns, decode_arch_b
+    from mono3d_model import MonoDetr3D
+    from mono3d_targets import rescale_p2
+
+    classes = state["classes"]
+    feature_mode = state["feature_mode"]
+    size = state.get("image_size", (384, 1280))
+    size_h, size_w = (size, size) if isinstance(size, int) else tuple(size)
+    mean_dims = state["mean_dims"]
+    mean_dims = [mean_dims[c] for c in classes] if isinstance(mean_dims, dict) else mean_dims
+    model = MonoDetr3D(len(classes), mean_dims, feature_mode=feature_mode,
+                       num_queries=state.get("num_queries", 50),
+                       decoder_layers=state.get("decoder_layers", 3)).to(selected_device)
+    model.load_state_dict(state["state_dict"])
+    model.eval()
+    feature_fn, proposal_fn = _make_b_fns(args, selected_device)
+
+    resized = image.resize((size_w, size_h))
+    pixels = torch.tensor(bytearray(resized.tobytes()), dtype=torch.float32).view(size_h, size_w, 3)
+    pixels = pixels.permute(2, 0, 1).div_(255).unsqueeze(0).to(selected_device)
+    p2_in = rescale_p2(p2, (image_width, image_height), (size_w, size_h))
+    preds = decode_arch_b(model, feature_fn, proposal_fn, pixels, p2_in, classes,
+                          (size_h, size_w), args.confidence, feature_mode)
+    out = []
+    for d in preds:
+        h, w, l, x, y, z, ry = d["box"]
+        out.append(((h, w, l), (x, y, z), ry, d["score"], d["class"]))
+    return out
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image", type=Path, required=True)
@@ -76,13 +157,13 @@ def main() -> None:
         raise SystemExit(f"Calibration has no 12-value P2 matrix: {args.calib}")
     try:
         import torch
-        from rfdetr import RFDETRNano
         from PIL import Image
     except ImportError as error:
         raise SystemExit('Install dependencies first: pip install -r requirements.txt') from error
 
     selected_device = args.device or device()
     state = torch.load(args.three_d_checkpoint, map_location=selected_device)
+    arch = state.get("arch", "a")
     saved_rfdetr = state.get("rfdetr_checkpoint")
     if saved_rfdetr and not checkpoint_matches(saved_rfdetr, args.rfdetr_checkpoint):
         print(
@@ -90,49 +171,28 @@ def main() -> None:
             f"but inference uses {args.rfdetr_checkpoint}.",
             file=sys.stderr,
         )
-    classes = state["classes"]
-    class_ids = {name: index for index, name in enumerate(classes)}
-    three_d = ForegroundDepth3DRegressor(len(classes), feature_mode=state.get("feature_mode", "fusion")).to(selected_device)
-    three_d.load_state_dict(state["state_dict"])
-    three_d.eval()
-    mean, std = torch.as_tensor(state["target_mean"], device=selected_device), torch.as_tensor(state["target_std"], device=selected_device)
-    detector = RFDETRNano.from_checkpoint(args.rfdetr_checkpoint, device=selected_device)
-    adapter = RFDETRDinoAdapter(args.rfdetr_checkpoint, loader=lambda _path: detector).to(selected_device)
 
     with Image.open(args.image) as source:
         image = source.convert("RGB")
     image_width, image_height = image.size
-    detections = detector.predict(image, threshold=args.confidence, include_source_image=False)
-    matched = [
-        (box, float(score), str(name))
-        for box, score, name in zip(detections.xyxy, detections.confidence, detections.data["class_name"])
-        if str(name) in class_ids
-    ]
-    if matched:
-        resized = image.resize((384, 384))
-        pixels = torch.tensor(bytearray(resized.tobytes()), dtype=torch.float32).view(384, 384, 3)
-        boxes = torch.tensor(
-            [[left / image_width, top / image_height, (right - left) / image_width, (bottom - top) / image_height]
-             for (left, top, right, bottom), _, _ in matched], dtype=torch.float32, device=selected_device,
-        )
-        geometry = torch.cat((boxes, torch.tensor(
-            [p2[0] / image_width, p2[5] / image_height, p2[2] / image_width, p2[6] / image_height],
-            dtype=torch.float32, device=selected_device,
-        ).expand(len(matched), -1)), dim=1)
-        class_tensor = torch.tensor([class_ids[name] for _, _, name in matched], dtype=torch.long, device=selected_device)
-        with torch.no_grad():
-            features = adapter(pixels.permute(2, 0, 1).div_(255).unsqueeze(0).to(selected_device))
-            predictions, _ = three_d(features, [boxes], [class_tensor], [geometry])
-        for (_, confidence, name), prediction in zip(matched, predictions[0]):
-            height, width, length, x, y, z, sine, cosine = (prediction * std + mean).tolist()
-            try:
-                points = project_cuboid((height, width, length), (x, y, z), math.atan2(sine, cosine), p2)
-            except ValueError:
-                continue
-            draw_cuboid(image, points, f"{name} {confidence:.2f} z={z:.1f}m")
+
+    try:
+        predict = _predict_arch_b if arch == "b" else _predict_arch_a
+        detections = predict(args, state, selected_device, image, p2, image_width, image_height)
+    except ImportError as error:
+        raise SystemExit("Install dependencies first: pip install -r requirements.txt") from error
+
+    drawn = 0
+    for dims, location, yaw, confidence, name in detections:
+        try:
+            points = project_cuboid(dims, location, yaw, p2)
+        except ValueError:
+            continue
+        draw_cuboid(image, points, f"{name} {confidence:.2f} z={location[2]:.1f}m")
+        drawn += 1
     args.output.parent.mkdir(parents=True, exist_ok=True)
     image.save(args.output)
-    print(f"Saved {args.output} with {len(matched)} matched 3D proposals.")
+    print(f"Saved {args.output} with {drawn} matched 3D proposals.")
 
 
 if __name__ == "__main__":
