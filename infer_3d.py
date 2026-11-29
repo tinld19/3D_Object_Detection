@@ -182,17 +182,15 @@ def main() -> None:
     except ImportError as error:
         raise SystemExit("Install dependencies first: pip install -r requirements.txt") from error
 
-    drawn = 0
     for dims, location, yaw, confidence, name in detections:
         try:
             points = project_cuboid(dims, location, yaw, p2)
         except ValueError:
             continue
         draw_cuboid(image, points, f"{name} {confidence:.2f} z={location[2]:.1f}m")
-        drawn += 1
     args.output.parent.mkdir(parents=True, exist_ok=True)
     image.save(args.output)
-    print(f"Saved {args.output} with {drawn} matched 3D proposals.")
+    print(f"Saved {args.output} with {len(detections)} matched 3D proposals.")
 
 
 if __name__ == "__main__":
