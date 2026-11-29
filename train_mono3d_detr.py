@@ -33,6 +33,7 @@ def parse_args(argv=None):
                    help="Stop training after this many consecutive epochs without a validation-loss improvement.")
     p.add_argument("--image-height", type=int, default=384)
     p.add_argument("--image-width", type=int, default=1280)
+    p.add_argument("--resume", type=Path, help="Path to a previous Mono3D-B checkpoint to resume training from.")
     args = p.parse_args(argv)
     if args.output is None:
         args.output = Path("runs/mono3d-detr") / f"{args.feature_mode}.pt"
@@ -41,12 +42,21 @@ def parse_args(argv=None):
     return args
 
 
-def save_checkpoint(path, model, meta: dict) -> None:
+def save_checkpoint(path, model, optimizer, epoch, best, epochs_since_improve, meta: dict, scaler=None) -> None:
     import torch
 
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    torch.save({**meta, "arch": "b", "state_dict": model.state_dict()}, path)
+    torch.save({
+        **meta,
+        "arch": "b",
+        "state_dict": model.state_dict(),
+        "optimizer_state_dict": optimizer.state_dict(),
+        "epoch": epoch,
+        "best_valid_loss": best,
+        "epochs_since_improve": epochs_since_improve,
+        "scaler_state_dict": scaler.state_dict() if scaler is not None else None,
+    }, path)
 
 
 def _step(model, criterion, batch, feature_fn, proposal_fn, dev):
@@ -147,8 +157,25 @@ def run_training(args, feature_fn, proposal_fn):
             "feature_mode": args.feature_mode, "feature_size": tuple(dataset.feature_size),
             "image_size": args.image_size, "num_queries": args.num_queries,
             "decoder_layers": args.decoder_layers, "rfdetr_checkpoint": str(args.rfdetr_checkpoint)}
-    best, epochs_since_improve = float("inf"), 0
-    for epoch in range(1, args.epochs + 1):
+    if args.resume:
+        ckpt = torch.load(args.resume, map_location=dev)
+        required = ("optimizer_state_dict", "epoch", "best_valid_loss", "epochs_since_improve")
+        missing = [key for key in required if key not in ckpt]
+        if missing:
+            raise SystemExit(
+                f"Checkpoint {args.resume} is missing resume state ({', '.join(missing)}) — "
+                "it predates --resume support and cannot be resumed from. Start a new run instead."
+            )
+        model.load_state_dict(ckpt["state_dict"])
+        optimizer.load_state_dict(ckpt["optimizer_state_dict"])
+        if scaler is not None and ckpt.get("scaler_state_dict") is not None:
+            scaler.load_state_dict(ckpt["scaler_state_dict"])
+        start_epoch = ckpt["epoch"] + 1
+        best, epochs_since_improve = ckpt["best_valid_loss"], ckpt["epochs_since_improve"]
+    else:
+        start_epoch = 1
+        best, epochs_since_improve = float("inf"), 0
+    for epoch in range(start_epoch, args.epochs + 1):
         train_loss = train_epoch(model, criterion, train_loader, optimizer, feature_fn, proposal_fn,
                                  dev, args.grad_accum, scaler, amp, log_every=args.log_every)
         valid_loss = (evaluate(model, criterion, valid_loader, feature_fn, proposal_fn, dev,
@@ -157,7 +184,7 @@ def run_training(args, feature_fn, proposal_fn):
         print(f"epoch={epoch} train_loss={train_loss:.4f} valid_loss={valid_loss:.4f}")
         if valid_loss < best:
             best, epochs_since_improve = valid_loss, 0
-            save_checkpoint(args.output, model, meta)
+            save_checkpoint(args.output, model, optimizer, epoch, best, epochs_since_improve, meta, scaler)
         else:
             epochs_since_improve += 1
             if epochs_since_improve >= args.early_stopping_patience:

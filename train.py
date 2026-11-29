@@ -23,6 +23,7 @@ def parse_args(argv=None):
     parser.add_argument("--early-stopping-patience", type=int, default=15)
     parser.add_argument("--progress-bar", choices=("rich", "tqdm", "none"), default="rich")
     parser.add_argument("--device", choices=("cuda", "mps", "cpu"))
+    parser.add_argument("--resume", type=Path, help="Path to a previous RF-DETR checkpoint to resume training from.")
     return parser.parse_args(argv)
 
 
@@ -33,6 +34,7 @@ def build_train_kwargs(args) -> dict:
         resolution=args.resolution, device=args.device or device(), early_stopping=True,
         early_stopping_patience=args.early_stopping_patience,
         progress_bar=None if args.progress_bar == "none" else args.progress_bar,
+        resume=str(args.resume) if args.resume else None,
     )
 
 

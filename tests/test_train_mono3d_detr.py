@@ -88,19 +88,42 @@ class ArgsTest(unittest.TestCase):
         args = T.parse_args(["--rfdetr-checkpoint", "x", "--image-height", "288", "--image-width", "960"])
         self.assertEqual((288, 960), args.image_size)
 
+    def test_resume_default_is_none(self):
+        args = T.parse_args(["--rfdetr-checkpoint", "x"])
+        self.assertIsNone(args.resume)
+
+    def test_resume_parses(self):
+        args = T.parse_args(["--rfdetr-checkpoint", "x", "--resume", "ckpt.pt"])
+        self.assertEqual(Path("ckpt.pt"), args.resume)
+
 
 class SaveTest(unittest.TestCase):
     def test_save_checkpoint(self):
         model = MonoDetr3D(2, torch.ones(2, 3), feature_mode="rgb", num_queries=5, decoder_layers=1)
+        opt = torch.optim.AdamW(model.parameters(), lr=1e-3)
         with TemporaryDirectory() as d:
             path = Path(d) / "sub" / "m.pt"
-            T.save_checkpoint(path, model, {"classes": ["Car", "Pedestrian"], "class_ids": {"Car": 0, "Pedestrian": 1},
-                                            "mean_dims": {"Car": [1.5, 1.6, 3.9]}, "feature_mode": "rgb"})
+            T.save_checkpoint(path, model, opt, 3, 1.25, 0,
+                              {"classes": ["Car", "Pedestrian"], "class_ids": {"Car": 0, "Pedestrian": 1},
+                               "mean_dims": {"Car": [1.5, 1.6, 3.9]}, "feature_mode": "rgb"})
             ck = torch.load(path, weights_only=False)
         self.assertEqual(ck["arch"], "b")
         self.assertEqual(ck["classes"], ["Car", "Pedestrian"])
         self.assertIn("Car", ck["mean_dims"])
         self.assertIn("state_dict", ck)
+
+    def test_save_checkpoint_includes_resume_state(self):
+        model = MonoDetr3D(2, torch.ones(2, 3), feature_mode="rgb", num_queries=5, decoder_layers=1)
+        opt = torch.optim.AdamW(model.parameters(), lr=1e-3)
+        with TemporaryDirectory() as d:
+            path = Path(d) / "m.pt"
+            T.save_checkpoint(path, model, opt, 3, 1.25, 2, {"classes": ["Car"]})
+            ck = torch.load(path, weights_only=False)
+        self.assertEqual(ck["epoch"], 3)
+        self.assertEqual(ck["best_valid_loss"], 1.25)
+        self.assertEqual(ck["epochs_since_improve"], 2)
+        self.assertEqual(ck["optimizer_state_dict"].keys(), opt.state_dict().keys())
+        self.assertIsNone(ck["scaler_state_dict"])
 
 
 class TrainTest(unittest.TestCase):
@@ -179,9 +202,9 @@ class TrainTest(unittest.TestCase):
             real_save_checkpoint = T.save_checkpoint
             saved_params = {}
 
-            def spy_save_checkpoint(path, model, meta):
+            def spy_save_checkpoint(path, model, optimizer, epoch, best, epochs_since_improve, meta, scaler=None):
                 saved_params["snapshot"] = {k: v.detach().clone() for k, v in model.state_dict().items()}
-                real_save_checkpoint(path, model, meta)
+                real_save_checkpoint(path, model, optimizer, epoch, best, epochs_since_improve, meta, scaler)
 
             with mock.patch.object(T, "evaluate", side_effect=lambda *a, **k: next(scripted_losses)) as mock_eval, \
                  mock.patch.object(T, "save_checkpoint", side_effect=spy_save_checkpoint):
@@ -196,6 +219,47 @@ class TrainTest(unittest.TestCase):
         self.assertEqual(set(saved_params["snapshot"]), set(ck["state_dict"]))
         for key, snap_p in saved_params["snapshot"].items():
             self.assertTrue(torch.equal(snap_p, ck["state_dict"][key]))
+
+    def test_resume_continues_from_the_saved_epoch(self):
+        with TemporaryDirectory() as d:
+            root = make_root(Path(d))
+            out = root / "out" / "m.pt"
+            base_args = ["--rfdetr-checkpoint", "c", "--image-dir", str(root / "image"),
+                         "--label-dir", str(root / "label"), "--calib-dir", str(root / "calib"),
+                         "--split-dir", str(root), "--batch-size", "2", "--output", str(out), "--device", "cpu"]
+            (root / "val.txt").write_text("000002\n")
+
+            args1 = T.parse_args(base_args + ["--epochs", "1"])
+            args1.image_size, args1.num_queries, args1.decoder_layers = 48, 5, 1
+            T.run_training(args1, stub_feature_fn, stub_proposal_fn)
+            ck_first = torch.load(out, weights_only=False)
+            self.assertEqual(ck_first["epoch"], 1)
+
+            args2 = T.parse_args(base_args + ["--epochs", "3", "--resume", str(out)])
+            args2.image_size, args2.num_queries, args2.decoder_layers = 48, 5, 1
+
+            printed = io.StringIO()
+            with contextlib.redirect_stdout(printed):
+                T.run_training(args2, stub_feature_fn, stub_proposal_fn)
+
+        output = printed.getvalue()
+        self.assertNotIn("epoch=1 ", output)
+        self.assertIn("epoch=2 ", output)
+        self.assertIn("epoch=3 ", output)
+
+    def test_resume_rejects_checkpoint_without_resume_state(self):
+        with TemporaryDirectory() as d:
+            root = make_root(Path(d))
+            legacy_ckpt = root / "legacy.pt"
+            torch.save({"arch": "b", "state_dict": {}}, legacy_ckpt)
+            (root / "val.txt").write_text("000002\n")
+            args = T.parse_args(["--rfdetr-checkpoint", "c", "--image-dir", str(root / "image"),
+                                 "--label-dir", str(root / "label"), "--calib-dir", str(root / "calib"),
+                                 "--split-dir", str(root), "--epochs", "1", "--batch-size", "2",
+                                 "--device", "cpu", "--resume", str(legacy_ckpt)])
+            args.image_size, args.num_queries, args.decoder_layers = 48, 5, 1
+            with self.assertRaises(SystemExit):
+                T.run_training(args, stub_feature_fn, stub_proposal_fn)
 
 
 if __name__ == "__main__":

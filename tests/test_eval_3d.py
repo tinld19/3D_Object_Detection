@@ -162,7 +162,8 @@ class TestArchB(unittest.TestCase):
                 md = {"Car": [1.5, 1.6, 3.9], "Pedestrian": [1.7, 0.6, 0.8]}
                 model = MonoDetr3D(2, [md["Car"], md["Pedestrian"]], feature_mode="fusion",
                                    num_queries=4, decoder_layers=1)
-                train_mono3d_detr.save_checkpoint(args.three_d_checkpoint, model, {
+                optimizer = torch.optim.AdamW(model.parameters(), lr=1e-4)
+                train_mono3d_detr.save_checkpoint(args.three_d_checkpoint, model, optimizer, 1, 0.0, 0, {
                     "classes": ["Car", "Pedestrian"], "mean_dims": md, "feature_mode": "fusion",
                     "image_size": 32, "num_queries": 4, "decoder_layers": 1})
                 eval_3d.evaluate_checkpoint(args)
