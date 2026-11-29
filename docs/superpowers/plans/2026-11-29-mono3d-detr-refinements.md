@@ -847,7 +847,7 @@ git commit -m "feat: early stopping for Mono3D DETR training (patience 7)"
 - Modify: `tests/test_mono3d_data.py`
 
 **Interfaces:**
-- Produces: `Mono3DDetrDataset(..., feature_size: tuple[int,int], image_size: tuple[int,int] = (384, 1280), ...)` — `image_size` is now a `(height, width)` tuple (was a single `int`). `self.image_size` stored as given.
+- Produces: `Mono3DDetrDataset(..., feature_size: tuple[int,int], image_size: int | tuple[int,int] = (384, 1280), ...)` — `image_size` accepts **either** a single `int` (legacy/square, normalized to `(size, size)`) **or** a `(height, width)` tuple; `self.image_size` is always stored as a normalized `(height, width)` tuple. This keeps `tests/test_mono3d_data.py`'s existing fixture helper (`dataset(root, **kw)` at `tests/test_mono3d_data.py:29`, which always passes `image_size=48` as a plain int) working unchanged — do not edit that helper.
 - Consumes: nothing new (`rescale_p2` and `horizontal_flip` already take/derive `(width, height)`/shape-based sizes correctly and need no change).
 
 - [ ] **Step 1: Write the failing test for a non-square sample**
@@ -870,7 +870,11 @@ Expected: FAIL (current code treats `image_size` as a single int and does a squa
 
 - [ ] **Step 3: Update `Mono3DDetrDataset` to a `(height, width)` tuple `image_size`**
 
-In `__init__` (`mono3d_data.py:58-62`), change the signature's default from `image_size: int = 384` to `image_size: tuple[int, int] = (384, 1280)`; store it as-is (`self.image_size = tuple(image_size)`, no longer `int`).
+In `__init__` (`mono3d_data.py:58-62`), change the signature's default from `image_size: int = 384` to `image_size: int | tuple[int, int] = (384, 1280)`; normalize it so `self.image_size` is always a `(height, width)` tuple regardless of which form was passed:
+```python
+self.image_size = (image_size, image_size) if isinstance(image_size, int) else tuple(image_size)
+```
+This keeps the existing test fixture's `image_size=48` (a plain int) working — it normalizes to `(48, 48)`, identical to today's behavior.
 
 In `__getitem__` (`mono3d_data.py:95-131`), replace:
 ```python
