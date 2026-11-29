@@ -171,13 +171,14 @@ def main() -> None:
     try:
         import torch  # noqa: F401
         from mono3d_encoder import RFDETRProposalSource
+        from mono3d_letterbox import wrap_feature_fn, wrap_proposal_fn
         from monocular_3d import RFDETRDinoAdapter
     except ImportError as error:
         raise SystemExit("Install dependencies first: pip install -r requirements.txt") from error
     dev = args.device or device()
     adapter = RFDETRDinoAdapter(args.rfdetr_checkpoint).to(dev).eval()
     source = RFDETRProposalSource(args.rfdetr_checkpoint)
-    run_training(args, adapter, source)
+    run_training(args, wrap_feature_fn(adapter), wrap_proposal_fn(source))
 
 
 if __name__ == "__main__":

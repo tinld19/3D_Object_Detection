@@ -58,13 +58,15 @@ def compare(paths):
 
 
 def _make_b_fns(args, dev):
-    """Real frozen feature adapter and RF-DETR proposal source (replaceable in tests)."""
+    """Real frozen feature adapter and RF-DETR proposal source (replaceable in tests),
+    letterbox-wrapped since RF-DETR/DINOv2 only accepts square input."""
     from mono3d_encoder import RFDETRProposalSource
+    from mono3d_letterbox import wrap_feature_fn, wrap_proposal_fn
     from monocular_3d import RFDETRDinoAdapter
 
     adapter = RFDETRDinoAdapter(args.rfdetr_checkpoint).to(dev).eval()
     source = RFDETRProposalSource(args.rfdetr_checkpoint)
-    return adapter, source
+    return wrap_feature_fn(adapter), wrap_proposal_fn(source)
 
 
 def decode_arch_b(model, feature_fn, proposal_fn, pixels, p2, classes, image_size, score_thr, mode):
