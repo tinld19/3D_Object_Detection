@@ -1,6 +1,7 @@
 """End-to-end KITTI AP40 (3D and BEV) evaluation of a trained model on a split."""
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 import torch
@@ -51,7 +52,10 @@ def evaluate_model(model, cfg: ExperimentConfig, device: str, split: str = "val"
     model.eval()
     classes = list(TARGET_CLASSES)
     images, depth_stats = [], []
-    for batch in loader:
+    start = time.time()
+    for step, batch in enumerate(loader, 1):
+        if step == 1 or step % 50 == 0 or step == len(loader):
+            print(f"  [eval] inference batch {step}/{len(loader)} ({time.time() - start:.0f}s)", flush=True)
         out = model(batch["image"].to(device), batch["p2"].to(device))
         preds = decode_predictions(out, batch["p2"], d.image_size, score_thr, nms_iou=nms_iou)
         if out["depth_map"] is not None:
@@ -61,7 +65,10 @@ def evaluate_model(model, cfg: ExperimentConfig, device: str, split: str = "val"
             gts = assemble_gt(Path(d.label_dir) / f"{stem}.txt", orig[0], orig[1])
             images.append({"preds": [{"score": p["score"], "box": p["box"], "class": classes[p["class"]]}
                                      for p in pred], "gts": gts})
+    print(f"  [eval] computing AP over {len(images)} images ...", flush=True)
+    ap_start = time.time()
     result = kitti_metrics.evaluate(images, classes, {c: IOU_THRESHOLDS[c] for c in classes}, ["3d", "bev"])
+    print(f"  [eval] AP computed in {time.time() - ap_start:.0f}s", flush=True)
     report = {"split": split, "num_images": len(images), "result": result, "limitations": LIMITATIONS,
               "table": kitti_metrics.format_table(result, cfg.model.fusion)}
     valid = [s for s in depth_stats if s["num_pixels"] > 0]

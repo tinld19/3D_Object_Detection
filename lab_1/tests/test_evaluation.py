@@ -37,6 +37,45 @@ class TestKittiMetrics(unittest.TestCase):
         self.assertIsNone(kitti_metrics.object_difficulty(24, 0, 0.0))
 
 
+class TestEvaluateEquivalence(unittest.TestCase):
+    """The IoU cache and distance shortcut must not change any AP value."""
+
+    def test_matches_uncached_reference(self):
+        import random
+        rng = random.Random(0)
+
+        def box():
+            return (1.5, rng.uniform(1.4, 1.9), rng.uniform(3.5, 4.5), rng.uniform(-6, 6), 1.7,
+                    rng.uniform(8, 40), rng.uniform(-3, 3))
+
+        images = []
+        for _ in range(12):
+            gts = [{"box": box(), "class": "Car", "difficulty": rng.choice([0, 1, 2, None])} for _ in range(4)]
+            preds = [{"score": rng.random(), "class": "Car",
+                      "box": (g["box"][:3] + tuple(v + rng.uniform(-0.5, 0.5) for v in g["box"][3:6]) + (g["box"][6],))}
+                     for g in gts] + [{"score": rng.random(), "class": "Car", "box": box()} for _ in range(6)]
+            images.append({"preds": preds, "gts": gts})
+        got = kitti_metrics.evaluate(images, ["Car"], {"Car": [0.5, 0.7]}, ["3d", "bev"])
+        for metric, fn, conv in (("3d", kitti_metrics.iou_3d, lambda b: b), ("bev", kitti_metrics.bev_iou, kitti_metrics._to_bev)):
+            for thr in (0.5, 0.7):
+                for name, level in (("easy", 0), ("moderate", 1), ("hard", 2)):
+                    flags, n = [], 0
+                    for im in images:
+                        f, ng = kitti_metrics.match_image(
+                            [{"score": p["score"], "box": conv(p["box"])} for p in im["preds"]],
+                            [{"box": conv(g["box"]), "class": g["class"], "difficulty": g["difficulty"]} for g in im["gts"]],
+                            fn, thr, level, "Car", kitti_metrics.NEIGHBOURS)
+                        flags += f
+                        n += ng
+                    self.assertAlmostEqual(got["Car"][metric][thr][name], kitti_metrics.ap40(flags, n), places=9)
+
+    def test_far_boxes_have_zero_iou(self):
+        a = (1.5, 1.6, 3.9, 0.0, 1.7, 10.0, 0.0)
+        b = (1.5, 1.6, 3.9, 30.0, 1.7, 10.0, 0.0)
+        self.assertEqual(kitti_metrics.iou_3d(a, b), 0.0)
+        self.assertEqual(kitti_metrics.bev_iou(kitti_metrics._to_bev(a), kitti_metrics._to_bev(b)), 0.0)
+
+
 class TestDepthMetrics(unittest.TestCase):
     def test_exact_prediction_has_zero_error(self):
         target = torch.full((1, 4, 4), 80)

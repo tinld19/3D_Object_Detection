@@ -19,6 +19,9 @@ def _inter_area(a, b):
     try:
         if min(a[2], a[3], b[2], b[3]) <= 0:
             return 0.0
+        # Exact shortcut: footprints whose bounding circles do not touch cannot intersect.
+        if np.hypot(a[0] - b[0], a[1] - b[1]) >= 0.5 * (np.hypot(a[2], a[3]) + np.hypot(b[2], b[3])):
+            return 0.0
         pa, pb = _bev_polygon(*a), _bev_polygon(*b)
         if not (pa.is_valid and pb.is_valid):
             return 0.0
@@ -164,6 +167,14 @@ def evaluate(images, classes, iou_thresholds, metrics):
                 iou_fn, conv = bev_iou, _to_bev
             else:
                 raise ValueError(f"unknown metric {metric}")
+            cache: dict = {}  # an IoU depends only on the two boxes: reuse it across thresholds/difficulties
+
+            def cached_iou(a, b, _fn=iou_fn, _cache=cache):
+                key = (a, b)
+                if key not in _cache:
+                    _cache[key] = _fn(a, b)
+                return _cache[key]
+
             per_img = [
                 ([{"score": p["score"], "box": conv(p["box"])}
                   for p in im["preds"] if p["class"] == cls],
@@ -176,7 +187,7 @@ def evaluate(images, classes, iou_thresholds, metrics):
                 for name, level in _LEVELS.items():
                     flags, n = [], 0
                     for preds, gts in per_img:
-                        f, ng = match_image(preds, gts, iou_fn, thr, level,
+                        f, ng = match_image(preds, gts, cached_iou, thr, level,
                                             cls, NEIGHBOURS)
                         flags.extend(f)
                         n += ng
