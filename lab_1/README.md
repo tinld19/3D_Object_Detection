@@ -28,7 +28,7 @@ Image (384x1280, native non-square) ──► RF-DETR backbone + projector ─�
 ```
 lab_1/
 ├── configs/                  one JSON per experimental variant (partial overrides of the defaults)
-├── scripts/                  CLI entry points: train.py · evaluate.py · benchmark.py
+├── scripts/                  CLI entry points: train.py · evaluate.py · infer.py · benchmark.py
 ├── src/depth_rfdetr/
 │   ├── config.py             dataclass configs (Data / Model / Loss / Train), JSON load/save
 │   ├── constants.py          3-class policy, depth-bin and normalisation constants
@@ -39,7 +39,7 @@ lab_1/
 │   ├── engine/               trainer (resume, early stop, AMP) · inference (decode, NMS)
 │   ├── evaluation/           kitti_metrics (AP40 3D/BEV) · evaluator · depth_metrics · profiling
 │   └── utils/                seed · device · checkpoint
-└── tests/                    62 unit/integration tests on synthetic KITTI data
+└── tests/                    71 unit/integration tests on synthetic KITTI data
 ```
 
 ## Variants (proposal §9)
@@ -59,6 +59,7 @@ repo's `.venv` (rfdetr 1.11.2), or `pip install -e .`.
 python scripts/train.py --config configs/fusion_gated.json --pretrained /path/to/rf-detr-nano.pth
 python scripts/evaluate.py --checkpoint runs/fusion-gated/best.pt          # AP40 3D/BEV + depth metrics
 python scripts/evaluate.py --compare runs/*/eval.json                       # ablation table
+python scripts/infer.py --checkpoint runs/fusion-gated/best.pt --image ../data/data_object_image_2/training/image_2/000010.png --calib ../data/data_object_calib/training/calib/000010.txt --depth-map   # draw 3D cuboids on one image
 python scripts/benchmark.py --checkpoint runs/fusion-gated/best.pt --device cuda   # params, FLOPs, ms, FPS, VRAM
 python -m unittest discover -s tests -t .                                   # PYTHONPATH=src if not installed
 ```
