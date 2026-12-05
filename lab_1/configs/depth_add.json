@@ -1,0 +1,13 @@
+{
+  "name": "depth-add",
+  "model": {
+    "variant": "nano",
+    "fusion": "add",
+    "num_queries": 100
+  },
+  "train": {
+    "output_dir": "runs/depth-add",
+    "epochs": 50,
+    "batch_size": 8
+  }
+}

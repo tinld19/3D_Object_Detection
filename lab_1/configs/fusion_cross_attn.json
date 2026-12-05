@@ -1,0 +1,13 @@
+{
+  "name": "fusion-cross-attn",
+  "model": {
+    "variant": "nano",
+    "fusion": "cross_attn",
+    "num_queries": 100
+  },
+  "train": {
+    "output_dir": "runs/fusion-cross-attn",
+    "epochs": 50,
+    "batch_size": 8
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "name": "baseline-rgb",
+  "model": {
+    "variant": "nano",
+    "fusion": "none",
+    "num_queries": 100
+  },
+  "train": {
+    "output_dir": "runs/baseline-rgb",
+    "epochs": 50,
+    "batch_size": 8
+  }
+}

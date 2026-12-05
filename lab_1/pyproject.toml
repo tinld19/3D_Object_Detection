@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "depth-rfdetr"
+version = "0.1.0"
+description = "Depth-Aware RF-DETR for monocular 3D object detection on KITTI"
+requires-python = ">=3.10"
+dependencies = [
+    "torch",
+    "rfdetr==1.11.2",
+    "numpy",
+    "scipy",
+    "shapely>=2.0",
+    "Pillow",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]

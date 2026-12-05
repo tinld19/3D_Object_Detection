@@ -1,0 +1,6 @@
+rfdetr==1.11.2
+torch
+numpy
+scipy
+shapely>=2.0
+Pillow

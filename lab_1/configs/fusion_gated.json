@@ -1,0 +1,13 @@
+{
+  "name": "fusion-gated",
+  "model": {
+    "variant": "nano",
+    "fusion": "gated",
+    "num_queries": 100
+  },
+  "train": {
+    "output_dir": "runs/fusion-gated",
+    "epochs": 50,
+    "batch_size": 8
+  }
+}
