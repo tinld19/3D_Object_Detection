@@ -1,5 +1,5 @@
-# Ignore data directory
-data/
+# Ignore the KITTI data directory at the repo root only (not lab_1/src/depth_rfdetr/data)
+/data/
 .venv/
 __pycache__/
 dataset/
