@@ -23,6 +23,7 @@ def main() -> None:
     p.add_argument("--resume")
     p.add_argument("--limit", type=int, help="truncate the dataset (smoke test)")
     p.add_argument("--amp", action="store_true", help="mixed precision (CUDA only)")
+    p.add_argument("--cudnn-benchmark", action="store_true", help="enable the cuDNN autotuner (may spike VRAM)")
     p.add_argument("--num-workers", type=int, help="dataloader workers")
     p.add_argument("--patience", type=int, help="early-stopping patience (epochs) on validation loss")
     p.add_argument("--eval-every", type=int, help="KITTI AP on val every N epochs (0 = off)")
@@ -44,6 +45,8 @@ def main() -> None:
             setattr(cfg.train, key, getattr(args, key))
     if args.amp:
         cfg.train.amp = True
+    if args.cudnn_benchmark:
+        cfg.train.cudnn_benchmark = True
     if args.num_workers is not None:
         cfg.data.num_workers = args.num_workers
     best = Trainer(cfg).fit()

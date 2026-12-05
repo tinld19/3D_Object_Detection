@@ -75,6 +75,7 @@ class TrainConfig:
     eval_every: int = 0  # run KITTI AP on the val split every N epochs (0 = off); logged, not used for selection
     eval_limit: int | None = None  # cap the number of val images used for that periodic AP
     tf32: bool = True  # allow TF32 matmuls/convs on Ampere+ GPUs (RTX 40xx)
+    cudnn_benchmark: bool = False  # autotuner: can be faster but may spike VRAM while it tries algorithms
 
 
 @dataclass

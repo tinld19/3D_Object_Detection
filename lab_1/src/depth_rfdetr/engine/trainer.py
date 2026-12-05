@@ -36,7 +36,7 @@ class Trainer:
         self.device = select_device(t.device)
         if self.device.startswith("cuda"):
             torch.backends.cuda.matmul.allow_tf32 = torch.backends.cudnn.allow_tf32 = t.tf32
-            torch.backends.cudnn.benchmark = True  # fixed input size -> safe and faster
+            torch.backends.cudnn.benchmark = t.cudnn_benchmark
         self.out_dir = Path(t.output_dir)
         self.out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -185,6 +185,7 @@ class Trainer:
                       "epoch_time_s": round(time.time() - epoch_start, 1)}
             if self.device.startswith("cuda"):
                 record["peak_vram_mb"] = round(torch.cuda.max_memory_allocated() / 2 ** 20)
+                record["reserved_vram_mb"] = round(torch.cuda.max_memory_reserved() / 2 ** 20)
             if t.eval_every and epoch % t.eval_every == 0:
                 record.update(self.periodic_ap())
             print(_epoch_summary(record))
@@ -201,7 +202,7 @@ class Trainer:
 
 def _accumulate(parts: dict[str, float], losses: dict) -> None:
     for k, v in losses.items():
-        parts[k] = parts.get(k, 0.0) + float(v)
+        parts[k] = parts.get(k, 0.0) + float(v.detach())
 
 
 def _epoch_summary(r: dict) -> str:
@@ -209,7 +210,7 @@ def _epoch_summary(r: dict) -> str:
     comp = " ".join(f"{k.removeprefix('loss_')}={v:.3f}" for k, v in r["val_parts"].items() if k != "total")
     line = (f"epoch={r['epoch']} train={r['train_loss']:.4f} val={r['val_loss']:.4f} best={r['best_val_loss']:.4f}"
             f"{' *' if r['improved'] else ''} lr={r['lr']:.2e} patience={r['since_improve']} "
-            f"time={r['epoch_time_s']}s" + (f" vram={r['peak_vram_mb']}MB" if "peak_vram_mb" in r else ""))
+            f"time={r['epoch_time_s']}s" + (f" vram={r['peak_vram_mb']}MB (reserved {r['reserved_vram_mb']}MB)" if "peak_vram_mb" in r else ""))
     line += f"\n  val parts: {comp}"
     if "ap" in r:
         ap = r["ap"]
