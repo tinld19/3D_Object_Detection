@@ -28,6 +28,9 @@ def main() -> None:
     p.add_argument("--patience", type=int, help="early-stopping patience (epochs) on validation loss")
     p.add_argument("--eval-every", type=int, help="KITTI AP on val every N epochs (0 = off)")
     p.add_argument("--eval-limit", type=int, help="max val images for the periodic AP")
+    p.add_argument("--seed", type=int, help="random seed (default: the config's)")
+    p.add_argument("--select-by", choices=("loss", "ap"), help="what best.pt / early stopping follow")
+    p.add_argument("--min-epochs", type=int, help="do not stop early before this epoch")
     args = p.parse_args()
 
     cfg = ExperimentConfig.from_json(args.config)
@@ -40,7 +43,7 @@ def main() -> None:
     elif cfg.model.pretrained_weights is None:
         cfg.model.pretrained_weights = default_pretrained(cfg.model.variant)
     for key in ("output_dir", "epochs", "batch_size", "device", "resume", "limit", "patience", "eval_every",
-                "eval_limit"):
+                "eval_limit", "seed", "select_by", "min_epochs"):
         if getattr(args, key) is not None:
             setattr(cfg.train, key, getattr(args, key))
     if args.amp:
@@ -50,7 +53,10 @@ def main() -> None:
     if args.num_workers is not None:
         cfg.data.num_workers = args.num_workers
     best = Trainer(cfg).fit()
-    print(f"done. best val loss {best:.4f}")
+    if cfg.train.select_by == "ap":
+        print(f"done. best selection score (mean moderate 3D AP) {100 * best:.2f}%")
+    else:
+        print(f"done. best val loss {best:.4f}")
 
 
 if __name__ == "__main__":

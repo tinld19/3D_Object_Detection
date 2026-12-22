@@ -1,4 +1,9 @@
-"""Training loop: AdamW + cosine schedule, depth-loss warm-up, AMP, early stopping, resumable checkpoints."""
+"""Training loop: AdamW + cosine schedule, depth-loss warm-up, AMP, early stopping, resumable checkpoints.
+
+``train.select_by`` picks what "best" means: the validation loss (default) or the KITTI AP measured every
+``train.eval_every`` epochs (``best.pt`` and early stopping then follow the AP; ``best_loss.pt`` keeps the lowest
+validation loss for comparison).
+"""
 from __future__ import annotations
 
 import json
@@ -26,6 +31,16 @@ def build_model_from_checkpoint(path: str | Path, device: str = "cpu") -> tuple[
     model = DepthRFDETR(cfg.model, cfg.data, ckpt["mean_dims"])
     model.load_state_dict(ckpt["state_dict"])
     return model.to(device).eval(), cfg
+
+
+# AP cells averaged into the selection score: moderate 3D AP of each class at its benchmark IoU.
+SELECTION_KEYS = ("Car_3d_0.7_moderate", "Pedestrian_3d_0.5_moderate", "Cyclist_3d_0.5_moderate")
+
+
+def selection_score(ap: dict) -> float:
+    """Mean moderate 3D AP over the classes (NaN cells, i.e. a class without ground truth, are skipped); 0 if none."""
+    vals = [ap[k] for k in SELECTION_KEYS if k in ap and ap[k] == ap[k]]
+    return sum(vals) / len(vals) if vals else 0.0
 
 
 class Trainer:
@@ -68,7 +83,10 @@ class Trainer:
         self.train_loader = DataLoader(self.train_ds, shuffle=True, drop_last=len(self.train_ds) > t.batch_size,
                                        **loader)
         self.val_loader = DataLoader(self.val_ds, shuffle=False, **loader)
+        # ``best`` is always "lower is better": the val loss, or minus the AP selection score.
         self.start_epoch, self.best, self.since_improve = 1, float("inf"), 0
+        self.best_val_loss = float("inf")
+        self.best_score = float("nan")
         if t.resume:
             self._resume(t.resume)
 
@@ -95,6 +113,10 @@ class Trainer:
             self.scaler.load_state_dict(ckpt["scaler"])
         self.start_epoch = ckpt["epoch"] + 1
         self.best, self.since_improve = ckpt["best_loss"], ckpt["epochs_since_improve"]
+        if self.cfg.train.select_by == "ap":
+            self.best_score = -self.best
+        else:
+            self.best_val_loss = self.best
 
     # ------------------------------------------------------------------ steps
     def _step(self, batch: dict) -> dict:
@@ -151,7 +173,7 @@ class Trainer:
         return self.val_parts.get("total", 0.0)
 
     def periodic_ap(self) -> dict:
-        """KITTI AP (and depth-map metrics) on the val split; logged only, never used for model selection."""
+        """KITTI AP (devkit-style matching) and depth-map metrics on the val split."""
         from depth_rfdetr.evaluation import evaluate_model
 
         t = self.cfg.train
@@ -177,27 +199,49 @@ class Trainer:
             val_loss = self.validate()
             lr = self.optimizer.param_groups[0]["lr"]
             self.scheduler.step()
-            improved = val_loss < self.best
-            self.best, self.since_improve = (val_loss, 0) if improved else (self.best, self.since_improve + 1)
-            record = {"epoch": epoch, "train_loss": train_loss, "val_loss": val_loss, "best_val_loss": self.best,
-                      "lr": lr, "improved": improved, "since_improve": self.since_improve,
-                      "train_parts": self.train_parts, "val_parts": self.val_parts,
-                      "epoch_time_s": round(time.time() - epoch_start, 1)}
+            loss_improved = val_loss < self.best_val_loss
+            if loss_improved:
+                self.best_val_loss = val_loss
+            record = {"epoch": epoch, "train_loss": train_loss, "val_loss": val_loss,
+                      "best_val_loss": self.best_val_loss, "lr": lr,
+                      "train_parts": self.train_parts, "val_parts": self.val_parts}
             if self.device.startswith("cuda"):
                 record["peak_vram_mb"] = round(torch.cuda.max_memory_allocated() / 2 ** 20)
                 record["reserved_vram_mb"] = round(torch.cuda.max_memory_reserved() / 2 ** 20)
-            if t.eval_every and epoch % t.eval_every == 0:
+            evaluated = bool(t.eval_every) and epoch % t.eval_every == 0
+            if evaluated:
                 record.update(self.periodic_ap())
+                record["select_score"] = selection_score(record["ap"])
+            if t.select_by == "ap":
+                # AP is measured only on evaluation epochs; other epochs neither improve nor count towards patience
+                if evaluated:
+                    improved = -record["select_score"] < self.best
+                    if improved:
+                        self.best, self.best_score, self.since_improve = -record["select_score"], record["select_score"], 0
+                    else:
+                        self.since_improve += t.eval_every
+                else:
+                    improved = False
+            else:
+                improved = val_loss < self.best
+                if improved:
+                    self.best, self.since_improve = val_loss, 0
+                else:
+                    self.since_improve += 1
+            record.update({"improved": improved, "since_improve": self.since_improve, "best_select_score": self.best_score,
+                           "epoch_time_s": round(time.time() - epoch_start, 1)})
             print(_epoch_summary(record))
             with (self.out_dir / "metrics.jsonl").open("a") as f:
                 f.write(json.dumps(record) + "\n")
             if improved:
                 self._save("best.pt", epoch)
+            if t.select_by == "ap" and loss_improved:
+                self._save("best_loss.pt", epoch)
             self._save("last.pt", epoch)
-            if self.since_improve >= t.patience:
-                print(f"Early stopping at epoch {epoch} (no improvement for {t.patience} epochs)")
+            if self.since_improve >= t.patience and epoch >= t.min_epochs:
+                print(f"Early stopping at epoch {epoch} (no improvement for {self.since_improve} epochs)")
                 break
-        return self.best
+        return -self.best if t.select_by == "ap" else self.best
 
 
 def _accumulate(parts: dict[str, float], losses: dict) -> None:
@@ -214,8 +258,10 @@ def _epoch_summary(r: dict) -> str:
     line += f"\n  val parts: {comp}"
     if "ap" in r:
         ap = r["ap"]
-        key = "Car_3d_0.7_moderate"
-        line += f"\n  AP3D Car@0.7 mod={100 * ap.get(key, float('nan')):.2f}"
+        line += (f"\n  AP3D moderate Car@0.7={100 * ap.get('Car_3d_0.7_moderate', float('nan')):.2f} "
+                 f"Ped@0.5={100 * ap.get('Pedestrian_3d_0.5_moderate', float('nan')):.2f} "
+                 f"Cyc@0.5={100 * ap.get('Cyclist_3d_0.5_moderate', float('nan')):.2f} "
+                 f"score={100 * r.get('select_score', float('nan')):.2f} (best {100 * r.get('best_select_score', float('nan')):.2f})")
         if r.get("depth"):
             line += f" | depth abs_rel={r['depth']['abs_rel']:.3f} delta1={r['depth']['delta1']:.3f}"
     return line

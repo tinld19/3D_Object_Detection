@@ -1,0 +1,17 @@
+{
+  "name": "fusion-gated-res",
+  "model": {
+    "variant": "nano",
+    "fusion": "gated_res",
+    "num_queries": 100
+  },
+  "train": {
+    "output_dir": "runs/fusion-gated-res",
+    "epochs": 100,
+    "batch_size": 8,
+    "patience": 12,
+    "min_epochs": 20,
+    "select_by": "ap",
+    "eval_every": 2
+  }
+}

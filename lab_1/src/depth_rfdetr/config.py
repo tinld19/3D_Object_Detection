@@ -6,7 +6,8 @@ from dataclasses import MISSING, asdict, dataclass, field, fields, is_dataclass
 from pathlib import Path
 from typing import Any
 
-FUSION_CHOICES = ("none", "add", "concat_conv", "cross_attn", "gated")
+FUSION_CHOICES = ("none", "add", "concat_conv", "cross_attn", "gated", "gated_res")
+SELECT_CHOICES = ("loss", "ap")
 
 
 @dataclass
@@ -66,16 +67,25 @@ class TrainConfig:
     grad_clip: float = 0.1
     amp: bool = False
     seed: int = 42
-    patience: int = 10
+    patience: int = 10  # epochs without improvement of the selection score before stopping
+    min_epochs: int = 0  # never stop (early) before this epoch
+    select_by: str = "loss"  # "loss": best val loss; "ap": best mean moderate 3D AP (needs eval_every > 0)
     device: str | None = None
     output_dir: str = "runs/baseline"
     resume: str | None = None
     limit: int | None = None  # truncate the dataset for smoke tests
     log_every: int = 20
-    eval_every: int = 0  # run KITTI AP on the val split every N epochs (0 = off); logged, not used for selection
-    eval_limit: int | None = None  # cap the number of val images used for that periodic AP
+    eval_every: int = 0  # run KITTI AP on the val split every N epochs (0 = off); used for selection if select_by="ap"
+    eval_limit: int | None = None  # cap the number of val images used for that periodic AP (None = all of val)
     tf32: bool = True  # allow TF32 matmuls/convs on Ampere+ GPUs (RTX 40xx)
     cudnn_benchmark: bool = False  # autotuner: can be faster but may spike VRAM while it tries algorithms
+
+
+    def __post_init__(self) -> None:
+        if self.select_by not in SELECT_CHOICES:
+            raise ValueError(f"select_by must be one of {SELECT_CHOICES}, got {self.select_by!r}")
+        if self.select_by == "ap" and self.eval_every < 1:
+            raise ValueError('select_by="ap" needs eval_every >= 1 (AP is only measured on evaluation epochs)')
 
 
 @dataclass

@@ -1,0 +1,122 @@
+--- a/evaluate_object.cpp	2026-12-20 15:22:55
++++ b/evaluate_object.cpp	2026-12-20 15:23:23
+@@ -18,6 +18,7 @@
+ #include <boost/geometry/geometries/adapted/c_array.hpp>
+ 
+ #include "mail.h"
++#include <fstream>
+ 
+ BOOST_GEOMETRY_REGISTER_C_ARRAY_CS(cs::cartesian)
+ 
+@@ -31,8 +32,9 @@
+ =======================================================================*/
+ 
+ // holds the number of test images on the server
+-const int32_t N_TESTIMAGES = 7518;
+-//const int32_t N_TESTIMAGES = 7480;
++// PATCHED: ground truth / result directories and the frame list are passed on the command line
++string G_GT_DIR, G_PRED_DIR, G_OUT_DIR;
++vector<string> G_STEMS;
+ 
+ // easy, moderate and hard evaluation level
+ enum DIFFICULTY{EASY=0, MODERATE=1, HARD=2};
+@@ -53,7 +55,7 @@
+ vector<string> CLASS_NAMES;
+ vector<string> CLASS_NAMES_CAP;
+ // the minimum overlap required for 2D evaluation on the image/ground plane and 3D evaluation
+-const double MIN_OVERLAP[3][3] = {{0.7, 0.5, 0.5}, {0.7, 0.5, 0.5}, {0.7, 0.5, 0.5}};
++double MIN_OVERLAP[3][3] = {{0.7, 0.5, 0.5}, {0.7, 0.5, 0.5}, {0.7, 0.5, 0.5}};
+ 
+ // no. of recall steps that should be evaluated (discretized)
+ const double N_SAMPLE_PTS = 41;
+@@ -716,6 +718,7 @@
+   for (int32_t i=0; i<(int)N_SAMPLE_PTS; i++)
+     fprintf(fp,"%f %f %f %f\n",(double)i/(N_SAMPLE_PTS-1.0),vals[0][i],vals[1][i],vals[2][i]);
+   fclose(fp);
++  return;  // PATCHED: skip gnuplot/ps2pdf/pdfcrop
+ 
+   // create png + eps
+   for (int32_t j=0; j<2; j++) {
+@@ -775,12 +778,13 @@
+   initGlobals();
+ 
+   // ground truth and result directories
+-  string gt_dir         = "data/object/label_2";
+-  string result_dir     = "results/" + result_sha;
++  string gt_dir         = G_GT_DIR;
++  string pred_dir       = G_PRED_DIR;
++  string result_dir     = G_OUT_DIR;
+   string plot_dir       = result_dir + "/plot";
+ 
+   // create output directories
+-  system(("mkdir " + plot_dir).c_str());
++  system(("mkdir -p " + plot_dir).c_str());
+ 
+   // hold detections and ground truth in memory
+   vector< vector<tGroundtruth> > groundtruth;
+@@ -795,16 +799,16 @@
+ 
+   // for all images read groundtruth and detections
+   mail->msg("Loading detections...");
+-  for (int32_t i=0; i<N_TESTIMAGES; i++) {
++  for (size_t i=0; i<G_STEMS.size(); i++) {
+ 
+     // file name
+     char file_name[256];
+-    sprintf(file_name,"%06d.txt",i);
++    sprintf(file_name,"%s.txt",G_STEMS[i].c_str());
+ 
+     // read ground truth and result poses
+     bool gt_success,det_success;
+     vector<tGroundtruth> gt   = loadGroundtruth(gt_dir + "/" + file_name,gt_success);
+-    vector<tDetection>   det  = loadDetections(result_dir + "/data/" + file_name,
++    vector<tDetection>   det  = loadDetections(pred_dir + "/" + file_name,
+             compute_aos, eval_image, eval_ground, eval_3d, det_success);
+     groundtruth.push_back(gt);
+     detections.push_back(det);
+@@ -900,26 +904,35 @@
+ int32_t main (int32_t argc,char *argv[]) {
+ 
+   // we need 2 or 4 arguments!
+-  if (argc!=2 && argc!=4) {
+-    cout << "Usage: ./eval_detection result_sha [user_sha email]" << endl;
++  if (argc!=5 && argc!=6) {
++    cout << "Usage: ./evaluate_object label_dir pred_dir split_file out_dir [car_min_overlap]" << endl;
+     return 1;
+   }
+ 
+-  // read arguments
+-  string result_sha = argv[1];
++  // read arguments (PATCHED)
++  G_GT_DIR = argv[1];
++  G_PRED_DIR = argv[2];
++  G_OUT_DIR = argv[4];
++  if (argc==6) for (int m=0; m<3; m++) MIN_OVERLAP[m][CAR] = atof(argv[5]);
++  string result_sha = "local";
++  {
++    ifstream split(argv[3]);
++    string line;
++    while (getline(split, line)) {
++      while (!line.empty() && isspace((unsigned char)line.back())) line.pop_back();
++      if (!line.empty()) G_STEMS.push_back(line);
++    }
++  }
++  if (G_STEMS.empty()) { cout << "empty split file" << endl; return 1; }
+ 
+-  // init notification mail
+-  Mail *mail;
+-  if (argc==4) mail = new Mail(argv[3]);
+-  else         mail = new Mail();
++  // no notification mail
++  Mail *mail = new Mail();
+   mail->msg("Thank you for participating in our evaluation!");
+ 
+   // run evaluation
+   if (eval(result_sha,mail)) {
+     mail->msg("Your evaluation results are available at:");
+-    mail->msg("http://www.cvlibs.net/datasets/kitti/user_submit_check_login.php?benchmark=object&user=%s&result=%s",argv[2], result_sha.c_str());
+   } else {
+-    system(("rm -r results/" + result_sha).c_str());
+     mail->msg("An error occured while processing your results.");
+     mail->msg("Please make sure that the data in your zip archive has the right format!");
+   }

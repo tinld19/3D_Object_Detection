@@ -15,7 +15,7 @@ P2 = torch.tensor([[721.5, 0, 208, 0, 0, 721.5, 64, 0, 0, 0, 1, 0]] * 2)
 
 class TestFusion(unittest.TestCase):
     def test_all_strategies_preserve_shape_and_backprop(self):
-        for name in ("add", "concat_conv", "cross_attn", "gated"):
+        for name in ("add", "concat_conv", "cross_attn", "gated", "gated_res"):
             rgb = torch.randn(2, 256, 6, 10, requires_grad=True)
             depth = torch.randn(2, 256, 6, 10, requires_grad=True)
             out = build_fusion(name, 256)(rgb, depth)

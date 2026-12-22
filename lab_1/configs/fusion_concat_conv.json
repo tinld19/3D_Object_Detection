@@ -7,7 +7,11 @@
   },
   "train": {
     "output_dir": "runs/fusion-concat-conv",
-    "epochs": 50,
-    "batch_size": 8
+    "epochs": 100,
+    "batch_size": 8,
+    "patience": 12,
+    "min_epochs": 20,
+    "select_by": "ap",
+    "eval_every": 2
   }
 }

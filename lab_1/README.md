@@ -37,7 +37,7 @@ lab_1/
 │   ├── models/               rfdetr_builder · depth_branch · fusion · heads · detector (DepthRFDETR)
 │   ├── losses/               Hungarian matcher · set criterion (2D + 3D + depth map + encoder)
 │   ├── engine/               trainer (resume, early stop, AMP) · inference (decode, NMS)
-│   ├── evaluation/           kitti_metrics (AP40 3D/BEV) · evaluator · depth_metrics · profiling
+│   ├── evaluation/           kitti_metrics (IoU, legacy matcher) · devkit_metrics (devkit-style AP40 3D/BEV) · kitti_txt · evaluator · depth_metrics · profiling
 │   └── utils/                seed · device · checkpoint
 └── tests/                    71 unit/integration tests on synthetic KITTI data
 ```
@@ -59,6 +59,14 @@ repo's `.venv` (rfdetr 1.11.2), or `pip install -e .`.
 python scripts/train.py --config configs/fusion_gated.json --pretrained /path/to/rf-detr-nano.pth
 python scripts/evaluate.py --checkpoint runs/fusion-gated/best.pt          # AP40 3D/BEV + depth metrics
 python scripts/evaluate.py --compare runs/*/eval.json                       # ablation table
+python scripts/evaluate.py --checkpoint runs/x/best.pt --dump-kitti runs/x/kitti_val   # also write KITTI txt results
+python scripts/evaluate.py --from-kitti runs/x/kitti_val --label-dir ../data/training/label_2 \
+    --split-file ../kitti_imagesets/val.txt                                  # re-score txt results, no model
+python scripts/run_official_eval.py --pred-dir runs/x/kitti_val --label-dir ../data/training/label_2 \
+    --split-file ../kitti_imagesets/val.txt --cross-check   # official KITTI devkit + diff vs the in-repo evaluator
+# (first run downloads and compiles the devkit via tools/kitti_eval/build.sh; needs the Boost headers:
+#  conda install -c conda-forge libboost-headers | apt install libboost-dev | brew install boost)
+# --matching legacy reproduces the old score-greedy numbers; --dontcare also suppresses detections in DontCare regions
 python scripts/infer.py --checkpoint runs/fusion-gated/best.pt --image ../data/data_object_image_2/training/image_2/000010.png --calib ../data/data_object_calib/training/calib/000010.txt --depth-map   # draw 3D cuboids on one image
 python scripts/benchmark.py --checkpoint runs/fusion-gated/best.pt --device cuda   # params, FLOPs, ms, FPS, VRAM
 python -m unittest discover -s tests -t .                                   # PYTHONPATH=src if not installed
@@ -98,5 +106,7 @@ initialisation. Smoke test: add `--limit 8 --epochs 1 --batch-size 2`.
 - The two-stage encoder loss uses a single query group (`group_detr=1`); RF-DETR's group-DETR training trick
   is not used.
 - `count_flops` uses PyTorch's FLOP counter and may miss custom ops (e.g. a CUDA deformable-attention kernel).
-- Evaluation inherits the parent repo's limits: DontCare regions are not suppressed, matching is score-greedy,
-  and it runs on the Chen val split, not the KITTI test server. AP tables are shown in %.
+- Evaluation follows the KITTI devkit procedure (per-threshold matching over ground truths, ignored GTs absorb one
+  detection, short 2D detections ignored) but is a port, not the devkit: verify it on the KITTI txt results written by
+  `--dump-kitti` against the official evaluator. DontCare suppression is off by default (as the devkit does for
+  3D/BEV; use `--dontcare` to measure it). It runs on the Chen val split, not the KITTI test server. AP is shown in %.

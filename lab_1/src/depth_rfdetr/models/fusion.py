@@ -57,8 +57,28 @@ class GatedFusion(nn.Module):
         return self.norm(g * rgb + (1 - g) * self.proj(depth))
 
 
+class GatedResidualFusion(nn.Module):
+    """Residual gated fusion: out = rgb + g * proj(depth), with ``proj`` zero-initialised.
+
+    ``GatedFusion`` replaces the pretrained RF-DETR features by a normalised 50/50 mix with randomly initialised depth
+    features, so training starts away from the pretrained solution. Here the module is the identity on the RGB
+    features at initialisation and learns how much depth to add, and where.
+    """
+
+    def __init__(self, channels: int):
+        super().__init__()
+        self.gate = nn.Sequential(nn.Conv2d(2 * channels, channels, 3, padding=1), nn.Sigmoid())
+        self.proj = nn.Conv2d(channels, channels, 1)
+        nn.init.zeros_(self.proj.weight)
+        nn.init.zeros_(self.proj.bias)
+
+    def forward(self, rgb, depth):
+        g = self.gate(torch.cat([rgb, depth], dim=1))
+        return rgb + g * self.proj(depth)
+
+
 _FUSIONS = {"add": AddFusion, "concat_conv": ConcatConvFusion, "cross_attn": CrossAttnFusion,
-            "gated": GatedFusion}
+            "gated": GatedFusion, "gated_res": GatedResidualFusion}
 
 
 def build_fusion(name: str, channels: int) -> nn.Module:
