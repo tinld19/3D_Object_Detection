@@ -1,0 +1,18 @@
+{
+  "name": "phase5-dq",
+  "model": {
+    "variant": "nano",
+    "fusion": "none",
+    "num_queries": 100,
+    "depth_queries": true
+  },
+  "train": {
+    "output_dir": "runs/phase5-dq",
+    "epochs": 100,
+    "batch_size": 8,
+    "patience": 12,
+    "min_epochs": 20,
+    "select_by": "ap",
+    "eval_every": 2
+  }
+}

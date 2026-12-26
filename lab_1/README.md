@@ -83,6 +83,19 @@ Each run writes `best.pt` (lowest val loss), `last.pt` (every epoch, resumable),
 are sliced). The repo's fine-tuned 8-class `runs/rfdetr-kitti/checkpoint_best_total.pth` also works as an
 initialisation. Smoke test: add `--limit 8 --epochs 1 --batch-size 2`.
 
+## Phase 5: depth-aware decoder
+
+Three switches under `model` in a config; all are zero-initialised, so an untrained model equals RF-DETR:
+
+| Config | `depth_queries` | `depth_reference` | `uncertainty_sampling` |
+| --- | --- | --- | --- |
+| `phase5_dq` | ✓ | | |
+| `phase5_dq_ref` | ✓ | ✓ | |
+| `phase5_full` | ✓ | ✓ | ✓ |
+
+All three use `"fusion": "none"`, so depth reaches the queries only through the decoder. Run on a CUDA machine
+with `scripts/run_phase5.sh [JOBS] [SEEDS]`, then `scripts/run_phase2.sh eval`.
+
 ## Status against the implementation plan
 
 | Phase | State |
@@ -92,7 +105,7 @@ initialisation. Smoke test: add `--limit 8 --epochs 1 --batch-size 2`.
 | 2 Baseline Mono3D | ✅ code + tests; **not trained** |
 | 3 Foreground depth branch | ✅ code + tests; **not trained** (LID bins, depth-map loss with warm-up, from 3D-box labels, no LiDAR) |
 | 4 RGB–Depth fusion | ✅ four strategies implemented; **not compared yet** |
-| 5 Depth Queries · depth-based reference points · uncertainty-aware sampling | ❌ not started (needs edits inside the decoder layers) |
+| 5 Depth Queries · depth-based reference points · uncertainty-aware sampling | ✅ code + tests; **not trained** (forward hooks on RF-DETR's decoder layers, `models/depth_decoder.py`) |
 | 6 Ablation / benchmark | 🟡 tooling done (AP, depth metrics, params/FLOPs/latency); no experiments run |
 | 7 Thesis | ❌ |
 
@@ -101,7 +114,7 @@ initialisation. Smoke test: add `--limit 8 --epochs 1 --batch-size 2`.
 - **No model has been trained here** (CPU-only machine). Only smoke runs (1 epoch, 8 images) were executed, so
   no AP/latency number from this folder should be quoted; the latency printed by `benchmark.py` on CPU is not
   the GPU figure the proposal needs.
-- Depth enters the decoder only through the **fused encoder memory**; the decoder itself is still stock RF-DETR.
+- Without the Phase 5 flags, depth enters the decoder only through the **fused encoder memory**.
 - The depth branch is a small conv head, not ZipDepth.
 - The two-stage encoder loss uses a single query group (`group_detr=1`); RF-DETR's group-DETR training trick
   is not used.

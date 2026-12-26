@@ -14,6 +14,7 @@ def count_parameters(model) -> dict[str, float]:
     groups = {
         "backbone": model.detr.backbone, "transformer": model.detr.transformer,
         "depth_branch": model.depth_branch, "fusion": model.fusion, "heads_3d": model.heads3d,
+        "depth_decoder": model.depth_decoder,
     }
     counts = {name: millions(m) for name, m in groups.items()}
     counts["total"] = millions(model)

@@ -15,6 +15,7 @@ from depth_rfdetr.config import DataConfig, ModelConfig
 from depth_rfdetr.constants import IMAGENET_MEAN, IMAGENET_STD, TARGET_CLASSES
 
 from .depth_branch import DepthBranch, sample_depth_at
+from .depth_decoder import DepthAwareDecoding
 from .fusion import build_fusion
 from .heads import Heads3D, depth_ensemble
 from .rfdetr_builder import build_rfdetr, load_pretrained
@@ -31,10 +32,16 @@ class DepthRFDETR(nn.Module):
         d_model = self.detr.transformer.d_model
         if model_cfg.use_depth:
             self.depth_branch = DepthBranch(d_model, data_cfg.depth_bins, data_cfg.depth_min, data_cfg.depth_max)
-            self.fusion = build_fusion(model_cfg.fusion, d_model)
         else:
-            self.depth_branch = self.fusion = None
+            self.depth_branch = None
+        self.fusion = build_fusion(model_cfg.fusion, d_model) if model_cfg.fusion != "none" else None
         self.heads3d = Heads3D(num_classes, mean_dims, data_cfg.orient_bins, d_model)
+        # built after the shared modules so their random initialisation is the same with and without Phase 5
+        self.depth_decoder = DepthAwareDecoding(
+            self.detr.transformer.decoder.layers, model_cfg.num_queries, d_model,
+            depth_queries=model_cfg.depth_queries, depth_reference=model_cfg.depth_reference,
+            uncertainty_sampling=model_cfg.uncertainty_sampling,
+        ) if model_cfg.depth_aware_decoder else None
         self.register_buffer("pix_mean", torch.tensor(IMAGENET_MEAN).view(1, 3, 1, 1))
         self.register_buffer("pix_std", torch.tensor(IMAGENET_STD).view(1, 3, 1, 1))
         if model_cfg.freeze_backbone:
@@ -78,15 +85,21 @@ class DepthRFDETR(nn.Module):
         depth = None
         if self.depth_branch is not None:
             depth = self.depth_branch(srcs[0])
-            for i, src in enumerate(srcs):
+            for i, src in enumerate(srcs if self.fusion is not None else []):
                 feat = depth["depth_feat"]
                 if feat.shape[-2:] != src.shape[-2:]:
                     feat = F.interpolate(feat, size=src.shape[-2:], mode="bilinear", align_corners=False)
                 srcs[i] = self.fusion(src, feat)
 
         n = self.cfg.num_queries
-        outs = detr.transformer(srcs, list(masks), poss, detr.refpoint_embed.weight[:n],
-                                detr.query_feat.weight[:n])
+        if self.depth_decoder is not None:
+            self.depth_decoder.start(depth, poss[0])
+        try:
+            outs = detr.transformer(srcs, list(masks), poss, detr.refpoint_embed.weight[:n],
+                                    detr.query_feat.weight[:n])
+        finally:
+            if self.depth_decoder is not None:
+                self.depth_decoder.stop()
         hs, ref, hs_enc, boxes_enc = outs[:4]
         boxes = self._boxes(hs, ref)  # [L,B,N,4]
         logits = detr.class_embed(hs)[..., : self.num_classes]

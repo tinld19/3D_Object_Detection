@@ -33,14 +33,23 @@ class ModelConfig:
     fusion: str = "none"  # none -> RGB-only baseline; otherwise a depth branch + this fusion
     freeze_backbone: bool = False
     backbone_lr_scale: float = 0.1
+    depth_queries: bool = False  # Phase 5, see models/depth_decoder.py
+    depth_reference: bool = False
+    uncertainty_sampling: bool = False
 
     def __post_init__(self) -> None:
         if self.fusion not in FUSION_CHOICES:
             raise ValueError(f"fusion must be one of {FUSION_CHOICES}, got {self.fusion!r}")
+        if self.depth_reference and not self.depth_queries:
+            raise ValueError("depth_reference needs depth_queries")
 
     @property
     def use_depth(self) -> bool:
-        return self.fusion != "none"
+        return self.fusion != "none" or self.depth_aware_decoder
+
+    @property
+    def depth_aware_decoder(self) -> bool:
+        return self.depth_queries or self.uncertainty_sampling
 
 
 @dataclass
