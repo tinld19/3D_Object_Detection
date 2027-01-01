@@ -27,6 +27,8 @@ def main() -> None:
     p.add_argument("--output", type=Path)
     p.add_argument("--matching", choices=["devkit", "legacy"], default="devkit")
     p.add_argument("--dontcare", action="store_true", help="also suppress detections inside DontCare regions")
+    p.add_argument("--no-depth-map-ensemble", action="store_true",
+                   help="ablation: final depth uses only the regressed and geometric sources")
     p.add_argument("--dump-kitti", type=Path, help="write detections as KITTI result txt files to this directory")
     p.add_argument("--from-kitti", type=Path, help="score an existing KITTI result directory (no model)")
     p.add_argument("--label-dir", type=Path, help="label_2 directory (with --from-kitti)")
@@ -52,14 +54,17 @@ def main() -> None:
         p.error("--checkpoint, --compare or --from-kitti is required")
     device = select_device(args.device)
     model, cfg = build_model_from_checkpoint(args.checkpoint, device)
+    model.depth_map_in_ensemble = not args.no_depth_map_ensemble
     report = evaluate_model(model, cfg, device, args.split, args.limit, score_thr=args.score_thr,
                             nms_iou=args.nms_iou, matching=args.matching, dontcare=args.dontcare,
                             dump_dir=args.dump_kitti)
     print(report["table"])
     if "depth" in report:
         print("depth:", {k: round(v, 4) for k, v in report["depth"].items()})
-    out = args.output or args.checkpoint.parent / "eval.json"
-    out.write_text(json.dumps({"checkpoint": str(args.checkpoint), **report}, indent=2))
+    # a separate default file, so the ablation never overwrites the regular result
+    out = args.output or args.checkpoint.parent / ("eval_nomap.json" if args.no_depth_map_ensemble else "eval.json")
+    out.write_text(json.dumps({"checkpoint": str(args.checkpoint),
+                               "depth_map_in_ensemble": model.depth_map_in_ensemble, **report}, indent=2))
     print(f"saved {out}")
 
 

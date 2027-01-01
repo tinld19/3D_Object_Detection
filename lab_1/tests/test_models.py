@@ -46,6 +46,22 @@ class TestDepthBranch(unittest.TestCase):
         self.assertAlmostEqual(float(sample_depth_at(dm, torch.tensor([[[0.5, 0.5]]]))), 7.0, places=5)
 
 
+class TestDepthMapEnsembleSwitch(unittest.TestCase):
+    def test_switch_drops_only_the_map_source(self):
+        torch.manual_seed(0)
+        model = DepthRFDETR(ModelConfig(fusion="add", num_queries=10), DataConfig(image_size=SIZE),
+                            torch.ones(3, 3)).eval()
+        images, p2 = torch.rand(1, 3, *SIZE), P2[:1]
+        with torch.no_grad():
+            with_map = model(images, p2)
+            model.depth_map_in_ensemble = False
+            without = model(images, p2)
+        self.assertIn("map", with_map["aux"][-1]["depth_weights"])
+        self.assertEqual(set(without["aux"][-1]["depth_weights"]), {"reg", "geo"})
+        torch.testing.assert_close(without["depth_map"], with_map["depth_map"])
+        torch.testing.assert_close(without["aux"][-1]["logits"], with_map["aux"][-1]["logits"])
+
+
 class TestHeads(unittest.TestCase):
     def test_shapes(self):
         heads = Heads3D(3, torch.ones(3, 3), 12)

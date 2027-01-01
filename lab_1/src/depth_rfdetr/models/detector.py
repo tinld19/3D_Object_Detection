@@ -26,6 +26,7 @@ class DepthRFDETR(nn.Module):
                  num_classes: int = len(TARGET_CLASSES)) -> None:
         super().__init__()
         self.cfg, self.num_classes = model_cfg, num_classes
+        self.depth_map_in_ensemble = True  # eval-time ablation: evaluate.py --no-depth-map-ensemble
         self.detr = build_rfdetr(model_cfg.variant, num_classes, model_cfg.num_queries)
         self.load_report = (load_pretrained(self.detr, model_cfg.pretrained_weights)
                             if model_cfg.pretrained_weights else None)
@@ -105,7 +106,7 @@ class DepthRFDETR(nn.Module):
         logits = detr.class_embed(hs)[..., : self.num_classes]
 
         f_y = p2[:, 5:6].to(hs.dtype)
-        d_map_src = depth["depth_map"] if depth is not None else None
+        d_map_src = depth["depth_map"] if depth is not None and self.depth_map_in_ensemble else None
         layers = []
         for l in range(hs.shape[0]):
             out = self.heads3d(hs[l], boxes[l], logits[l])
